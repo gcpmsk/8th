@@ -22,7 +22,7 @@ function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('sh
 })();
 
 /* ---------- navigation ---------- */
-const SCREENS={login:'login-screen',home:'home-screen',notebook:'notebook-screen',sbook:'sbook-screen',orderbook:'orderbook-screen',tally:'tally-screen',attendance:'attendance-screen',call:'call-screen',emergency:'emergency-screen',setrate:'setrate-screen',chatai:'chatai-screen',recordbook:'recordbook-screen',recorddates:'recorddates-screen',recordview:'recordview-screen',printhome:'printhome-screen',changerec:'changerec-screen',wheatfill:'wheatfill-screen'};
+const SCREENS={login:'login-screen',home:'home-screen',notebook:'notebook-screen',sbook:'sbook-screen',orderbook:'orderbook-screen',tally:'tally-screen',attendance:'attendance-screen',call:'call-screen',emergency:'emergency-screen',setrate:'setrate-screen',recordbook:'recordbook-screen',recorddates:'recorddates-screen',recordview:'recordview-screen',printhome:'printhome-screen',changerec:'changerec-screen',wheatfill:'wheatfill-screen'};
 let go=function(name){
   $$('.screen').forEach(s=>s.classList.remove('active'));
   $('#'+ (SCREENS[name]||SCREENS.home)).classList.add('active');
@@ -1351,7 +1351,7 @@ function openMaalRate(i){
   });
 }
 document.addEventListener('click',e=>{
-  const strip=e.target.closest('.add-strip');
+  const strip=e.target.closest('.add-strip[data-add]');
   if(strip){ e.stopPropagation(); SEC_OPEN[strip.dataset.add](); return; }
   if(e.target.closest('.io-card')) return; // handled by IN/OUT delegation
   const entry=e.target.closest('.hw-entry');

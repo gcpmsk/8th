@@ -794,3 +794,27 @@ SELECT objection_id,delivery,last_error,meta_id FROM wa_decisions ORDER BY updat
 - **Print → 🖨️ Print → 🌾 Wheat Fill Complete & More** (`wheatfill.js`) — सभी तारीख़ों की Wheat receipt, नयी तारीख़ ऊपर; नाम / पता / RST / Receipt No से खोज; RST वाली receipt में Nett Weight न हो तो लाल (FILL वाली नहीं); ✏️ Fill से RST No, Gross, Tare, Nett, Rate भरें — Notebook, Wheat slip और Creditors का बकाया साथ में update होता है.
 - **Record Book → 🕘 Change View** — हर बदलाव में क्या बदला (पुराना → नया), वही entry कुल कितनी बार बदली, दिन-वार गिनती और खोज. पुराने record में सिर्फ़ नयी रकम है; "पुराना → नया" इस update के बाद के बदलावों में दिखेगा.
 - **Order Book** — ऊपर का 💬 WhatsApp button हटाया (Home पर WhatsApp tile है).
+
+---
+
+## 🤖 CHAT AI (`sg-ai.js`, `functions/api/ai.js`)
+
+Home के **🤖 CHAT AI** button या हर screen के नीचे-दाएँ 🤖 से खुलता है। 🎤 बोलकर या लिखकर काम बताएँ — AI असली form खोलकर भरता है और आख़िरी बटन पर हरा घेरा लगाता है।
+
+**चालू करना (एक बार):** CHAT AI पर जल्दी-जल्दी **3 बार click** → [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys) की key paste → **Save**। Default model `gemini-helium` (Free tier)। Limit ख़त्म होने पर अगला मुफ़्त model अपने आप।
+Key PostgreSQL की `sg_ai_cfg` table में रहती है (अपने आप बनती है), `sg_store` या browser में नहीं। चाहें तो इसकी जगह Cloudflare secret `GEMINI_API_KEY` रखें।
+
+| बोलें | AI क्या करता है |
+|---|---|
+| "रमेश का बिल काटो, atta gold 10 बोरा 780 के rate से" | Print → Atta Receipt; नाम, पता, driver, गाड़ी, item, बकाया/जमा → **Print Now** highlight। जमा हो तो print के बाद `जमा खाते नाम` का form भी भरता है |
+| "5 बोरा आटा नगद बिका 800 से" | रोकड + नगदी बिक्री |
+| "गेहूँ आया" | माल आवत → Wheat; पहले धर्म कांटा (RST) या FILL पूछता है |
+| "रमेश का due बताओ" | Tally में profile खोलकर बताता है |
+| "Total बताओ" / "आज कितना बिका" | Notebook Σ TOTAL / दिन का सार |
+| "Attendance बनाओ" | P / X लगाकर Final Submit highlight |
+| "गलत entry काटो" | entry highlight; **जल्दी-जल्दी 4 बार click** से कटती है (माल आवत में 3 click = Rate) |
+| जमा, नगद नाम, खर्च, Labour, IN/OUT HOME, Order, Set Rate, Wheat Slip | वही असली form |
+
+**🔐 Permission** — हर काम का ON/OFF और "सब ON/OFF"। शुरू में सब OFF: AI भरेगा, दबाएँगे आप। ON हो तो भी AI तभी submit करता है जब form तैयार होने के बाद आप "ठीक है, कर दो" कहें (यह रोक code में है)। Password भरना और delete हमेशा user के हाथ में।
+
+Free tier में भेजी गई बातचीत Google अपने products सुधारने में इस्तेमाल कर सकता है। Tests: `ai.test.mjs`।

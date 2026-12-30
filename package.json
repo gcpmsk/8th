@@ -15,7 +15,7 @@
   },
   "scripts": {
     "pretest": "npm run build",
-    "test": "node --experimental-vm-modules --test whatsapp.test.mjs receipt.test.mjs call.test.mjs tally.test.mjs browser.test.mjs",
+    "test": "node --experimental-vm-modules --test whatsapp.test.mjs receipt.test.mjs call.test.mjs tally.test.mjs browser.test.mjs ai.test.mjs",
     "build": "node scripts/build.mjs",
     "prepare": "npm run build"
   }
