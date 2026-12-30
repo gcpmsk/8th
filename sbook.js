@@ -377,7 +377,7 @@ function printSBook(date=SB_DATE){
   sbSetDate(date);
   const host=document.createElement('div');
   host.innerHTML=`<div class="notebook sbook sbook-print">${sbookHTML(SB_DATE,false)}</div>`;
-  printDocument(host.innerHTML,{landscape:true,stretch:true,grow:true});
+  printDocument(host.innerHTML,{landscape:true,spread:true});
 }
 (function(){
   const wire=()=>{ const b=document.querySelector('#sb-print-btn'); if(b&&!b._w){ b._w=1; b.addEventListener('click',()=>printSBook()); } };

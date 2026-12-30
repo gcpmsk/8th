@@ -9,7 +9,7 @@ await mkdir('dist');
 // A cached pre-login app.js has no sgStart. Give every build asset its own
 // content URL; keep plain filenames for tabs still running the old HTML.
 const assets = new Map();
-for (const file of ['sg-login.js','sg-sync.js','sg-search.js','app.js','sbook.js','orderbook.js',
+for (const file of ['sg-login.js','sg-sync.js','sg-search.js','app.js','sbook.js','wheatfill.js','orderbook.js',
   'tally.js','setrate.js','wa-admin.js','call.js','emergency.js','sg-extra.css']) {
   const {code} = await transform(await readFile(file,'utf8'), {...options,loader:file.endsWith('.css')?'css':'js'});
   const hash = createHash('sha256').update(code).digest('hex').slice(0,16);

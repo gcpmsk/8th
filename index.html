@@ -868,7 +868,6 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
   <div class="home-head">
     <div class="home-title">SATYAM GOLD</div>
     <div class="home-tag">— DASHBOARD —</div>
-    <button type="button" class="back-btn" id="logout">Logout</button>
   </div>
   <div class="tile-grid">
     <button class="tile tile-1" data-go="notebook"><span class="t-ico">📔</span><span class="t-name">Notebook</span></button>
@@ -948,7 +947,6 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
   <div class="ob-top">
     <button class="nb-tool grey" data-go="home">← Home</button>
     <div class="ob-dt" id="ob-date">--</div>
-    <button class="nb-tool grey" id="ob-wa-btn" aria-label="WhatsApp Objection">💬 WhatsApp <span class="n" hidden>0</span></button>
     <button class="nb-tool gold" id="ob-print-btn">🖨️ Print</button>
   </div>
   <div class="ob-wrap" id="ob-body"></div>
@@ -987,6 +985,20 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
   </div>
 </div>
 
+<!-- WHEAT FILL COMPLETE & MORE -->
+<div class="screen sub-screen" id="wheatfill-screen">
+  <div class="nb-topbar">
+    <div class="left-tools"><button class="nb-tool grey" data-go="printhome">← Back</button></div>
+    <div class="wf-title">🌾 Wheat Fill Complete &amp; More</div>
+    <div class="right-tools"><button class="nb-tool gold" id="wf-only">⏳ बाक़ी <span id="wf-pend">0</span></button></div>
+  </div>
+  <div class="wf-wrap">
+    <input type="search" id="wf-q" placeholder="🔍 नाम / पता / RST / Receipt No खोजें" autocomplete="off">
+    <div class="wf-sum" id="wf-sum"></div>
+    <div id="wf-list"></div>
+  </div>
+</div>
+
 <div class="screen sub-screen" id="recordbook-screen"><div class="sub-head"><button class="back-btn" data-go="home">← Back</button><div class="sub-title">📖 Record Book</div><button class="nb-tool blue" id="rec-chg-btn" style="position:absolute;right:0;top:50%;transform:translateY(-50%);z-index:3;">🕘 Change View</button></div>
   <div class="print-choice" style="max-width:560px;width:94%;z-index:2;">
     <button id="rec-choose-nb"><span class="pc-ico">📔</span>Notebook<br><small style="color:#8a94a6">Daily बही-खाता</small></button>
@@ -1019,6 +1031,7 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
 <script src="sg-search.js"></script>
 <script src="app.js"></script>
 <script src="sbook.js"></script>
+<script src="wheatfill.js"></script>
 <script src="orderbook.js"></script>
 <script src="tally.js"></script>
 <script src="setrate.js"></script>

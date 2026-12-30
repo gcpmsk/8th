@@ -22,7 +22,7 @@ function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('sh
 })();
 
 /* ---------- navigation ---------- */
-const SCREENS={login:'login-screen',home:'home-screen',notebook:'notebook-screen',sbook:'sbook-screen',orderbook:'orderbook-screen',tally:'tally-screen',attendance:'attendance-screen',call:'call-screen',emergency:'emergency-screen',setrate:'setrate-screen',chatai:'chatai-screen',recordbook:'recordbook-screen',recorddates:'recorddates-screen',recordview:'recordview-screen',printhome:'printhome-screen',changerec:'changerec-screen'};
+const SCREENS={login:'login-screen',home:'home-screen',notebook:'notebook-screen',sbook:'sbook-screen',orderbook:'orderbook-screen',tally:'tally-screen',attendance:'attendance-screen',call:'call-screen',emergency:'emergency-screen',setrate:'setrate-screen',chatai:'chatai-screen',recordbook:'recordbook-screen',recorddates:'recorddates-screen',recordview:'recordview-screen',printhome:'printhome-screen',changerec:'changerec-screen',wheatfill:'wheatfill-screen'};
 let go=function(name){
   $$('.screen').forEach(s=>s.classList.remove('active'));
   $('#'+ (SCREENS[name]||SCREENS.home)).classList.add('active');
@@ -35,24 +35,54 @@ let go=function(name){
   if(name==='call' && typeof window.cwOpen==='function') window.cwOpen();
   if(name==='emergency' && typeof window.emOpen==='function') window.emOpen();
   if(name==='changerec') renderChangeRec();
+  if(name==='wheatfill' && typeof window.wfOpen==='function') window.wfOpen();
 }
 /* 🕘 Change Record — पूरे system का date-wise बदलाव record (सिर्फ़ पढ़ने के लिए) */
+let CHG_Q='', CHG_ALL=[], CHG_COUNT=new Map();
+const chgKey=x=>(x.sec||'')+'|'+(x.name||'');
+function chgMoney(v){ return (v!==''&&v!==null&&v!==undefined&&!isNaN(Number(v)))?'₹'+fmt(Number(v)):esc(String(v)); }
+function chgListHTML(){
+  const words=CHG_Q.trim().toUpperCase().split(/\s+/).filter(Boolean);
+  const seen=new Map(), days={};
+  CHG_ALL.forEach(x=>{
+    const k=chgKey(x), n=(seen.get(k)||0)+1; seen.set(k,n);
+    const text=[x.name,x.what,x.sec,x.note,x.date].join(' ').toUpperCase();
+    if(!words.every(w=>text.includes(w))) return;
+    const d=x.date||'—'; (days[d]=days[d]||[]).push({x,of:CHG_COUNT.get(k),nth:CHG_COUNT.get(k)-n+1});
+  });
+  const keys=Object.keys(days).sort((p,q)=>dateSortVal(q).localeCompare(dateSortVal(p)));
+  if(!keys.length) return '<div class="chg-empty">— कोई बदलाव नहीं मिला —</div>';
+  const has=v=>v!==undefined&&v!==null&&v!=='';
+  return keys.map(d=>{
+    const kinds=new Map(); days[d].forEach(({x})=>kinds.set(x.what||'बदलाव',(kinds.get(x.what||'बदलाव')||0)+1));
+    return `<div class="chg-day"><h4>📅 ${esc(d)} — ${days[d].length} बदलाव <small>${[...kinds].map(([k,n])=>esc(k)+' ×'+n).join(' · ')}</small></h4>
+      ${days[d].map(({x,of,nth})=>`<div class="chg-l">
+        <div class="cl-t">🕐 ${esc(x.ts||'')}</div>
+        <div class="cl-b"><b>${esc(x.name||'—')}</b> · <em>${esc(x.what||'')}</em>${of>1?` <span class="chg-n">#${nth} · कुल ${of} बार</span>`:''}
+          <div style="color:#7a869a;font-size:11px;">${esc(x.sec||'')}${x.note?' · '+esc(x.note):''}</div>
+          ${(Array.isArray(x.diff)?x.diff:[]).map(t=>`<span class="chg-d">${esc(t)}</span>`).join('')}</div>
+        <div class="cl-a ${has(x.old)&&has(x.neu)&&parseFloat(x.neu)<parseFloat(x.old)?'dn':''}">${has(x.old)?chgMoney(x.old)+' → ':''}${has(x.neu)?chgMoney(x.neu):''}</div>
+      </div>`).join('')}
+    </div>`; }).join('');
+}
 function renderChangeRec(){
   const el=document.getElementById('chg-body'); if(!el) return;
-  const all=readChangeLog().slice().sort((a,b)=>(b.t||0)-(a.t||0));
-  if(!all.length){ el.innerHTML='<div class="chg-empty">— अभी कोई बदलाव record नहीं —<br><small>जो भी entry / paid / due बदलेगा वह यहाँ date + time के साथ save होगा</small></div>'; return; }
-  const days={};
-  all.forEach(x=>{ (days[x.date||'—']=days[x.date||'—']||[]).push(x); });
-  el.innerHTML=Object.keys(days).sort((a,b)=>dateSortVal(b).localeCompare(dateSortVal(a))).map(d=>
-    `<div class="chg-day"><h4>📅 ${esc(d)} — ${days[d].length} बदलाव</h4>
-      ${days[d].map(x=>`<div class="chg-l">
-        <div class="cl-t">🕐 ${esc(x.ts||'')}</div>
-        <div class="cl-b"><b>${esc(x.name||'—')}</b> · <em>${esc(x.what||'')}</em>
-          <div style="color:#7a869a;font-size:11px;">${esc(x.sec||'')}${x.note?' · '+esc(x.note):''}</div></div>
-        <div class="cl-a ${x.old!==undefined&&x.neu!==undefined&&parseFloat(x.neu)<parseFloat(x.old)?'dn':''}">${x.old!==undefined&&x.old!==''?esc(String(x.old))+' → ':''}${x.neu!==undefined&&x.neu!==''?'₹'+esc(String(x.neu)):''}</div>
-      </div>`).join('')}
-    </div>`).join('');
+  CHG_ALL=readChangeLog().slice().sort((p,q)=>(q.t||0)-(p.t||0));
+  if(!CHG_ALL.length){ el.innerHTML='<div class="chg-empty">— अभी कोई बदलाव record नहीं —<br><small>जो भी entry / paid / due बदलेगा वह यहाँ date + time के साथ save होगा</small></div>'; return; }
+  CHG_COUNT=new Map(); const kinds=new Map(), days=new Set();
+  CHG_ALL.forEach(x=>{ const k=chgKey(x); CHG_COUNT.set(k,(CHG_COUNT.get(k)||0)+1);
+    kinds.set(x.what||'बदलाव',(kinds.get(x.what||'बदलाव')||0)+1); days.add(x.date||'—'); });
+  const top=[...CHG_COUNT].filter(x=>x[1]>1).sort((p,q)=>q[1]-p[1]).slice(0,10);
+  el.innerHTML=`<div class="chg-sum">
+      <div class="chg-tot">कुल <b>${CHG_ALL.length}</b> बदलाव · <b>${days.size}</b> दिन</div>
+      <div class="chg-chips">${[...kinds].sort((p,q)=>q[1]-p[1]).map(([k,n])=>`<span class="chg-chip">${esc(k)} <b>×${n}</b></span>`).join('')}</div>
+      ${top.length?`<div class="chg-chips"><span class="chg-cap">सबसे ज़्यादा बार बदला →</span>${top.map(([k,n])=>{ const nm=k.slice(k.indexOf('|')+1)||'—';
+        return `<span class="chg-chip" data-chgq="${esc(nm)}">${esc(nm)} <b>×${n}</b></span>`; }).join('')}</div>`:''}
+      <input type="search" id="chg-q" placeholder="🔍 नाम / खाता / तारीख़ खोजें" autocomplete="off" value="${esc(CHG_Q)}">
+    </div><div id="chg-list">${chgListHTML()}</div>`;
 }
+document.addEventListener('input',e=>{ if(e.target.id==='chg-q'){ CHG_Q=e.target.value; document.getElementById('chg-list').innerHTML=chgListHTML(); } });
+document.addEventListener('click',e=>{ const c=e.target.closest('[data-chgq]'); if(!c) return; CHG_Q=c.dataset.chgq; renderChangeRec(); });
 window.renderChangeRec=renderChangeRec;
 document.addEventListener('click',e=>{
   const g=e.target.closest('[data-go]');
@@ -133,9 +163,23 @@ function blank(){ const b=blankRaw(); return applyCarry(b,DATE); }
 function enterEditDate(d){ CUR_DATE=d; KEY='sg_nb_'+d; try{ DB=JSON.parse(localStorage.getItem(KEY))||blankRaw(); }catch(e){ DB=blankRaw(); } migrate(DB); applyCarry(DB,d); }
 function exitEditDate(){ CUR_DATE=DATE; KEY='sg_nb_'+DATE; DB=load(); migrate(DB); }
 /* edit stamp — जब भी कोई entry edit हो: समय (+ तारीख़ अगर back-date) + highlight */
-function stampEdit(rec){ rec.edited=true; rec.ets=nowTS(); rec.edate = CUR_DATE!==DATE ? DATE : '';
-  try{ logChange({sec:'notebook', what:'Edit', name:(rec.name||rec.label||'entry'), neu:(rec.amount!==undefined?rec.amount:(rec.total||'')), note:'Notebook '+(CUR_DATE||'')}); }catch(e){}
+const CHG_FIELDS={amount:'Amount',total:'Total',name:'नाम',address:'पता',rate:'Rate',qty:'Qty',pic:'बोरा',rst:'RST',gross:'Gross',tare:'Tare',nett:'Nett',fillTotal:'Total KG',mode:'Mode',item:'Item',online:'A/C',opt:'Type',vehicle:'गाडी नं०'};
+const CHG_SEC={rokad:'रोकड + नगदी बिक्री',jama:'जमा नाम खाते',maal:'माल आवत खाते',nagad:'नगद नाम खाते',kharch:'नगद खर्च'};
+function chgName(r){ return r.name||r.label||(Array.isArray(r.items)?r.items.map(it=>`${it.item||''} ${it.sub||''} ${it.qty||''}`.replace(/\s+/g,' ').trim()).join(', '):'')||'entry'; }
+function chgAmt(r){ return (r.amount!==undefined&&r.amount!==null)?r.amount:(r.total??''); }
+function chgDiff(old,neu){
+  if(!old) return [];
+  const t=v=>(v===null||v===undefined)?'':String(v);
+  return Object.keys(CHG_FIELDS).filter(k=>t(old[k])!==t(neu[k])).map(k=>`${CHG_FIELDS[k]}: ${t(old[k])||'—'} → ${t(neu[k])||'—'}`);
 }
+function stampEdit(rec,old,sec){ rec.edited=true; rec.ets=nowTS(); rec.edate = CUR_DATE!==DATE ? DATE : '';
+  try{
+    const o={sec:sec||'Notebook', what:'Edit', name:chgName(rec), neu:chgAmt(rec), diff:chgDiff(old,rec), note:'Notebook '+(CUR_DATE||'')};
+    if(old && chgAmt(old)!=='' && String(chgAmt(old))!==String(chgAmt(rec))) o.old=chgAmt(old);
+    logChange(o);
+  }catch(e){}
+}
+function logEntry(sec,r,what){ try{ logChange({sec:CHG_SEC[sec]||sec, what, name:chgName(r), neu:chgAmt(r), note:'Notebook '+(CUR_DATE||'')}); }catch(e){} }
 /* =========================================================
    🕘 CHANGE LOG — पूरे system का record (कोई delete/edit नहीं कर सकता)
 ========================================================= */
@@ -306,8 +350,8 @@ function openRokad(editIdx=null){
         if(!collect())return;
         if(!rokadCart.length){ toast('कोई item नहीं जोड़ा गया'); return; }
         const total=rokadCart.reduce((a,x)=>a+x.total,0), cash=rokadCart.reduce((a,x)=>a+x.cash,0), online=rokadCart.reduce((a,x)=>a+x.online,0);
-        if(editIdx!==null){ Object.assign(DB.rokad[editIdx],{items:rokadCart,total,cash,online}); stampEdit(DB.rokad[editIdx]); }
-        else DB.rokad.push({items:rokadCart,total,cash,online,ts:nowTS(),cut:false});
+        if(editIdx!==null){ const old={...DB.rokad[editIdx]}; Object.assign(DB.rokad[editIdx],{items:rokadCart,total,cash,online}); stampEdit(DB.rokad[editIdx],old,CHG_SEC.rokad); }
+        else { DB.rokad.push({items:rokadCart,total,cash,online,ts:nowTS(),cut:false}); logEntry('rokad',DB.rokad[DB.rokad.length-1],'नयी entry'); }
         save(); closePopup(); renderAll();
         if(DB.opening===null) setTimeout(openOpening,250);
       });
@@ -351,7 +395,7 @@ function openJama(editIdx=null){
         const online = segVal(bk)==='online' ? amt : 0;
         const rec={name,address:bk.querySelector('#jm-addr').value.trim(),amount:amt,online,ts:e.ts||nowTS(),cut:e.cut||false,edited:e.edited,ets:e.ets,edate:e.edate,
           rid:editIdx!==null?e.rid:('j'+Date.now()+Math.random().toString(36).slice(2,6))}; /* rid = इस जमा की पहचान → WhatsApp receipt एक ही बार */
-        if(editIdx!==null){ stampEdit(rec); DB.jama[editIdx]=rec; } else { DB.jama.push(rec); logChange({sec:'जमा नाम खाते',what:'नयी entry',name:rec.name,neu:rec.amount,note:rec.address||''}); }
+        if(editIdx!==null){ stampEdit(rec,e,CHG_SEC.jama); DB.jama[editIdx]=rec; } else { DB.jama.push(rec); logChange({sec:'जमा नाम खाते',what:'नयी entry',name:rec.name,neu:rec.amount,note:rec.address||''}); }
         save(); closePopup(); renderAll();
       });
     }
@@ -475,7 +519,7 @@ function openMaalSimple(subKey,editIdx=null){
           qty:q,qtyUnit:qm.unit??'',rate:r,rateUnit:maalRateUnit(S,curOpt()),amount:(r||0)*q,
           vehicle:g('ms-veh').value.trim(),
           ts:e.ts||nowTS(),cut:e.cut||false};
-        if(editIdx!==null){ rec.edited=e.edited; rec.ets=e.ets; rec.edate=e.edate; stampEdit(rec); DB.maal[editIdx]=rec; } else DB.maal.push(rec);
+        if(editIdx!==null){ rec.edited=e.edited; rec.ets=e.ets; rec.edate=e.edate; stampEdit(rec,e,CHG_SEC.maal); DB.maal[editIdx]=rec; } else { DB.maal.push(rec); logEntry('maal',rec,'नयी entry'); }
         save(); closePopup(); renderAll();
       });
     }
@@ -547,7 +591,7 @@ function openMaal(editIdx=null, subKey='plain'){
         }else{
           const w=parseWeights(); rec.weights=w; rec.fillTotal=w.reduce((a,x)=>a+x,0);
         }
-        if(editIdx!==null){ rec.edited=e.edited; rec.ets=e.ets; rec.edate=e.edate; stampEdit(rec); DB.maal[editIdx]=rec; } else DB.maal.push(rec);
+        if(editIdx!==null){ rec.edited=e.edited; rec.ets=e.ets; rec.edate=e.edate; stampEdit(rec,e,CHG_SEC.maal); DB.maal[editIdx]=rec; } else { DB.maal.push(rec); logEntry('maal',rec,'नयी entry'); }
         save(); closePopup(); renderAll();
       });
     }
@@ -620,7 +664,7 @@ function openNagad(editIdx=null){
           mode:segVal(bk)||'cash', item:bk.querySelector('#ng-item').value||'',
           ts:e.ts||nowTS(),cut:e.cut||false};
         ev.currentTarget.disabled=true;
-        if(editIdx!==null){ stampEdit(rec); DB.nagad[editIdx]=rec; }
+        if(editIdx!==null){ stampEdit(rec,e,CHG_SEC.nagad); DB.nagad[editIdx]=rec; }
         else DB.nagad.push(rec);
         try{ save('nagad'); }catch(err){
           if(editIdx!==null) DB.nagad[editIdx]=e; else DB.nagad.pop();
@@ -758,7 +802,7 @@ function openKharch(editIdx=null){
           }
         }
         rec.ts=e?e.ts:nowTS(); rec.cut=e?e.cut:false;
-        if(editIdx!==null){ rec.edited=e&&e.edited; rec.ets=e&&e.ets; rec.edate=e&&e.edate; stampEdit(rec); DB.kharch[editIdx]=rec; } else { DB.kharch.push(rec); logChange({sec:'नगद खर्च',what:'नयी entry',name:rec.name,neu:rec.amount}); }
+        if(editIdx!==null){ rec.edited=e&&e.edited; rec.ets=e&&e.ets; rec.edate=e&&e.edate; stampEdit(rec,e,CHG_SEC.kharch); DB.kharch[editIdx]=rec; } else { DB.kharch.push(rec); logChange({sec:'नगद खर्च',what:'नयी entry',name:rec.name,neu:rec.amount}); }
         save(); closePopup(); renderAll();
       });
       if(e){ typeSel.value=e.type==='van'?'van':'mill'; typeSel.dispatchEvent(new Event('change')); }
@@ -782,7 +826,7 @@ function openPendingFill(idx){
         const amt=parseFloat(bk.querySelector('#pf-amt').value)||0;
         if(amt<=0){ toast('अमाउंट भरें'); return; }
         e.name=bk.querySelector('#pf-name').value.trim()||e.name;
-        e.amount=amt; e.pending=false; stampEdit(e);
+        const old={...e}; e.amount=amt; e.pending=false; stampEdit(e,old,CHG_SEC.kharch);
         save(); closePopup(); renderAll(); toast('Exact खर्च save ✔');
       });
     }
@@ -836,7 +880,7 @@ function openLabour(editIdx=null){
         if(!labour.length){ toast('कुछ भरें'); return; }
         const total=labour.reduce((a,x)=>a+x.amt,0);
         const rec={type:'labour',name:'Labour',amount:total,labour,ts:e?e.ts:nowTS(),cut:e?e.cut:false};
-        if(editIdx!==null){ rec.edited=e&&e.edited; rec.ets=e&&e.ets; rec.edate=e&&e.edate; stampEdit(rec); DB.kharch[editIdx]=rec; } else { DB.kharch.push(rec); logChange({sec:'नगद खर्च',what:'नयी entry',name:rec.name,neu:rec.amount}); }
+        if(editIdx!==null){ rec.edited=e&&e.edited; rec.ets=e&&e.ets; rec.edate=e&&e.edate; stampEdit(rec,e,CHG_SEC.kharch); DB.kharch[editIdx]=rec; } else { DB.kharch.push(rec); logChange({sec:'नगद खर्च',what:'नयी entry',name:rec.name,neu:rec.amount}); }
         save(); closePopup(); renderAll();
       });
     }
@@ -1234,7 +1278,7 @@ function handleEntryTap(entry){
     const sec=entry.dataset.sec, i=+entry.dataset.i;
     if(n>=4){ // 4 taps = cut ; cut entry + 4 taps = password → restore/delete
       if(!DB[sec][i].cut){
-        DB[sec][i].cut=true; save(sec); renderAll();
+        logEntry(sec,DB[sec][i],'Cut ✂'); DB[sec][i].cut=true; save(sec); renderAll();
         toast('Entry काट दी गई ✂️ (total में नहीं जुड़ेगी)');
       }else{
         askPassword(()=>openCutManage(sec,i),'🔐 कटी Entry — Password');
@@ -1258,7 +1302,7 @@ function openEntryOptions(sec,i){
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">Cancel</button>`,
     onOpen(bk){
       bk.querySelector('#eo-edit').addEventListener('click',()=>{ closePopup(); SEC_OPEN[sec](i); });
-      bk.querySelector('#eo-cut').addEventListener('click',()=>{ closePopup(); DB[sec][i].cut=true; save(sec); renderAll(); toast('Entry काट दी गई ✂️'); });
+      bk.querySelector('#eo-cut').addEventListener('click',()=>{ closePopup(); logEntry(sec,DB[sec][i],'Cut ✂'); DB[sec][i].cut=true; save(sec); renderAll(); toast('Entry काट दी गई ✂️'); });
     }
   });
 }
@@ -1274,9 +1318,9 @@ function openCutManage(sec,i){
       </div>`,
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">Cancel</button>`,
     onOpen(bk){
-      bk.querySelector('#cm-restore').addEventListener('click',()=>{ DB[sec][i].cut=false; save(sec); closePopup(); renderAll(); toast('Entry वापस जुड़ गई ✔'); });
+      bk.querySelector('#cm-restore').addEventListener('click',()=>{ logEntry(sec,DB[sec][i],'Cut हटाया ♻'); DB[sec][i].cut=false; save(sec); closePopup(); renderAll(); toast('Entry वापस जुड़ गई ✔'); });
       const rt=bk.querySelector('#cm-rate'); if(rt) rt.addEventListener('click',()=>{ closePopup(); openMaalRate(i); });
-      const dl=bk.querySelector('#cm-delete'); if(dl) dl.addEventListener('click',()=>{ DB[sec].splice(i,1); save(sec); closePopup(); renderAll(); toast('Entry delete ✔'); });
+      const dl=bk.querySelector('#cm-delete'); if(dl) dl.addEventListener('click',()=>{ logEntry(sec,DB[sec][i],'Entry delete 🗑'); DB[sec].splice(i,1); save(sec); closePopup(); renderAll(); toast('Entry delete ✔'); });
     }
   });
 }
@@ -1298,7 +1342,7 @@ function openMaalRate(i){
         const old=(e.rate===undefined)?null:e.rate;
         e.rate=nr;
         if(e.kind==='simple' || (S && S.form==='simple')) e.amount=(nr||0)*(e.qty||0);
-        if(old!==null && old!==nr) stampEdit(e);   /* पहले से भरा rate बदला तो समय + highlight */
+        if(old!==null && old!==nr) stampEdit(e,{...e,rate:old},CHG_SEC.maal); else if(old===null && nr!==null) logEntry('maal',e,'Rate भरा');   /* पहले से भरा rate बदला तो समय + highlight */
         save(); closePopup(); renderAll(); toast('Rate save ✔');
       };
       bk.querySelector('#mr-save').addEventListener('click',doSave);
@@ -1372,7 +1416,37 @@ function notebookHTML(db,date,withTotal){
 ========================================================= */
 const PRINT_FONTS='https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Kalam:wght@400;700&display=swap';
 function appCSS(){ return Array.from(document.querySelectorAll('style')).map(s=>s.textContent).join('\n'); }
-function printOverrideCSS(landscape,overlay){
+/* Notebook / S.Book — "spread" print.
+   Content एक SVG viewBox में रहता है, इसलिए browser उसे page के असली नाप
+   (A4 / Letter, आड़ा / खड़ा) पर खुद fit करता है — JS को page size जानने की ज़रूरत नहीं।
+   Android Chrome @page landscape नहीं मानता → खड़े page पर दोनों पन्ने ऊपर-नीचे। */
+const SPREAD_CSS=`
+  #pstage.spread{overflow:visible;}
+  #pstage.spread .sp-m{position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;}
+  #pstage.spread .sp{display:block;width:100%;height:auto;max-width:1180px;margin:0 auto;background:#fff;box-shadow:0 0 0 1px #d5dbe5;}
+  #pstage.spread .sp-p{display:none;}
+  #pstage.spread #pw{overflow:hidden;background:#fff;box-sizing:border-box;}
+  #pw .notebook{box-sizing:border-box;}
+  #pw.stack .notebook{flex-direction:column!important;}
+  #pw.stack .nb-page{width:100%!important;flex:1 0 auto;}
+  #pw.stack .nb-page.right{border-left:0!important;border-top:1.5px solid #444;}
+  #pstage.spread #pw .nb-col{column-width:200px;column-gap:14px;column-rule:1px dotted #b9c0cc;}
+  #pstage.spread #pw :is(.hw-entry,.sb-line,.total-block,.grand-block,.io-card){break-inside:avoid;}
+  #pw .maal-entry .m-top{flex-wrap:wrap;}
+  #pw .maal-entry .m-left{flex:1 1 7em;}
+  #pw .io-amt{font-size:12px!important;}
+  #pw .io-card .io-head div{font-size:10px!important;}
+  @media print{
+    html,body{height:100%!important;overflow:hidden!important;}
+    #sg-print-overlay{height:100%!important;}
+    #pstage.spread{width:100%;height:100%;overflow:hidden;}
+    #pstage.spread .sp{width:100%;height:99%;max-width:none;margin:0;box-shadow:none;}
+  }
+  @media print and (orientation:portrait){
+    #pstage.spread .sp-l{display:none;}
+    #pstage.spread .sp-p{display:block;}
+  }`;
+function printOverrideCSS(landscape,overlay,spread){
   const hide = overlay
     ? `@media print{
          body > *:not(#sg-print-overlay){display:none!important;}
@@ -1380,7 +1454,7 @@ function printOverrideCSS(landscape,overlay){
          #sg-print-overlay .pbar{display:none!important;}
        }`
     : `.bg-3d,.screen,#toast,#popups-root,#ph-viewer{display:none!important;}`;
-  return `
+  const css=`
   @page{size:A4 ${landscape?'landscape':'portrait'};margin:5mm;}
   *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
   html,body{margin:0!important;padding:0!important;background:#fff!important;min-height:0!important;width:auto!important;overflow:visible!important;}
@@ -1445,18 +1519,51 @@ function printOverrideCSS(landscape,overlay){
   #pw .att-table .att-mark{font-size:9px!important;}
   #pw .att-title{font-size:15px!important;padding:3px!important;}
   `;
+  return (css+(spread?SPREAD_CSS:'')).replace(/#pw(?![\w-])/g,':is(#pw,.pw)');
 }
 const IS_IOS   = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && 'ontouchend' in document);
 const IS_TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints||0) > 0;
 
-function printDocHTML(innerHTML,landscape,paged){
+function spreadHTML(innerHTML){
+  const copy=cls=>`<foreignObject x="0" y="0"><div xmlns="http://www.w3.org/1999/xhtml" class="pw${cls}">${innerHTML}</div></foreignObject>`;
+  return `<div id="pstage" class="spread"><div class="sp-m"><div class="pw"></div></div>
+    <svg class="sp sp-l" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMin meet">${copy('')}</svg>
+    <svg class="sp sp-p" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMin meet">${copy(' stack')}</svg></div>`;
+}
+/* हर copy के लिए सबसे छोटी चौड़ाई ढूँढो जिस पर पूरा content page के अनुपात में आ जाए.
+   कम entry → page पूरा भरा (min-height); ज़्यादा entry → अपने आप छोटा, पर हमेशा 1 page. */
+function sgFitSpread(doc){
+  const stage=doc.getElementById('pstage'), box=stage&&stage.querySelector('.sp-m .pw');
+  if(!box) return;
+  const html=stage.querySelector('.sp-l .pw').innerHTML;
+  [['.sp-l',200/287,960,''],['.sp-p',287/200,640,' stack']].forEach(function(c){
+    const svg=stage.querySelector(c[0]), fo=svg.firstElementChild, pw=fo.firstElementChild, ratio=c[1];
+    box.className='pw'+c[3]; box.innerHTML=html;
+    const fits=function(w){ box.style.width=w+'px'; return box.scrollHeight<=Math.floor(w*ratio); };
+    let lo=c[2], hi=c[2];
+    if(!fits(hi)){
+      do{ lo=hi; hi*=1.5; }while(!fits(hi) && hi<60000);
+      for(let i=0;i<14;i++){ const mid=(lo+hi)/2; if(fits(mid)) hi=mid; else lo=mid; }
+    }
+    const w=Math.ceil(hi), h=Math.floor(w*ratio);
+    svg.setAttribute('viewBox','0 0 '+w+' '+h);
+    fo.setAttribute('width',w); fo.setAttribute('height',h);
+    pw.style.width=w+'px'; pw.style.height=h+'px';
+  });
+  box.innerHTML='';
+}
+function printDocHTML(innerHTML,landscape,paged,spread){
+  const stage = spread
+    ? `${spreadHTML(innerHTML)}
+       <script>(function(){var fit=function(){(${sgFitSpread.toString()})(document);};fit();addEventListener('load',fit);addEventListener('beforeprint',fit);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fit);})();<\/script>`
+    : `<div id="pstage" class="${paged?'paged':''}"><div id="pw" class="pw">${innerHTML}</div></div>`;
   return `<!DOCTYPE html><html lang="hi"><head><meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>SATYAM GOLD — Print</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="stylesheet" href="${PRINT_FONTS}">
     <style>${appCSS()}</style>
-    <style>${printOverrideCSS(landscape,false)}
+    <style>${printOverrideCSS(landscape,false,spread)}
       .pbar{position:fixed;left:0;right:0;top:0;z-index:99;display:flex;gap:10px;justify-content:center;padding:10px;background:#243447;}
       .pbar button{padding:10px 22px;border:none;border-radius:10px;font-weight:800;font-size:15px;cursor:pointer;font-family:'Poppins',sans-serif;}
       .pbar .go{background:#2ecc71;color:#fff;} .pbar .cl{background:#e9edf3;color:#40506b;}
@@ -1464,7 +1571,7 @@ function printDocHTML(innerHTML,landscape,paged){
       @media print{ .pbar{display:none!important;} body{padding-top:0!important;} }
     </style></head><body>
     <div class="pbar"><button class="go" onclick="window.print()">🖨️ Print</button><button class="cl" onclick="window.close()">✖ बंद करें</button></div>
-    <div id="pstage" class="${paged?'paged':''}"><div id="pw">${innerHTML}</div></div></body></html>`;
+    ${stage}</body></html>`;
 }
 
 // Measure the actual wrapping at each candidate width. No minimum scale: even a
@@ -1495,11 +1602,11 @@ function sgFitDoc(doc,landscape,stretch,grow){
 }
 
 /* Popup block होने पर — इसी page पर overlay बना कर print (Android fallback) */
-function printViaOverlay(innerHTML,landscape,stretch,grow,paged){
+function printViaOverlay(innerHTML,landscape,stretch,grow,paged,spread){
   const oldO=document.getElementById('sg-print-overlay'); if(oldO) oldO.remove();
   const oldS=document.getElementById('sg-print-ovcss');   if(oldS) oldS.remove();
   const st=document.createElement('style'); st.id='sg-print-ovcss';
-  st.textContent = printOverrideCSS(landscape,true) + `
+  st.textContent = printOverrideCSS(landscape,true,spread) + `
     #sg-print-overlay{position:fixed;inset:0;background:#fff;z-index:99999;overflow:auto;padding:56px 8px 20px;}
     #sg-print-overlay .pbar{position:fixed;left:0;right:0;top:0;z-index:5;display:flex;gap:10px;justify-content:center;padding:10px;background:#243447;}
     #sg-print-overlay .pbar button{padding:10px 22px;border:none;border-radius:10px;font-weight:800;font-size:15px;cursor:pointer;}
@@ -1507,9 +1614,9 @@ function printViaOverlay(innerHTML,landscape,stretch,grow,paged){
   document.head.appendChild(st);
   const ov=document.createElement('div'); ov.id='sg-print-overlay';
   ov.innerHTML=`<div class="pbar"><button class="go">🖨️ Print</button><button class="cl">✖ बंद करें</button></div>
-    <div id="pstage" class="${paged?'paged':''}"><div id="pw">${innerHTML}</div></div>`;
+    ${spread?spreadHTML(innerHTML):`<div id="pstage" class="${paged?'paged':''}"><div id="pw" class="pw">${innerHTML}</div></div>`}`;
   document.body.appendChild(ov);
-  const fit=()=>sgFitDoc(document,landscape,stretch,grow);
+  const fit=()=>spread?sgFitSpread(document):sgFitDoc(document,landscape,stretch,grow);
   window.addEventListener('beforeprint',fit);
   const close=()=>{ window.removeEventListener('beforeprint',fit); ov.remove(); st.remove(); };
   ov.querySelector('.cl').addEventListener('click',close);
@@ -1525,9 +1632,10 @@ function printDocument(innerHTML,opt){
   opt = opt || {};
   const landscape = opt.landscape !== false;
   const stretch   = opt.stretch   !== false;
-  const {grow=false,paged=false}=opt;
-  const html=printDocHTML(innerHTML,landscape,paged);
+  const {grow=false,paged=false,spread=false}=opt;
+  const html=printDocHTML(innerHTML,landscape,paged,spread);
   const prepare=doc=>{
+    if(spread) return;   /* spread document खुद fit होता है */
     const fit=()=>sgFitDoc(doc,landscape,stretch,grow);
     doc.defaultView.addEventListener('beforeprint',fit);
     fit();
@@ -1543,7 +1651,7 @@ function printDocument(innerHTML,opt){
       f.catch(()=>{}).then(()=>setTimeout(run,600));
       return;
     }
-    return printViaOverlay(innerHTML,landscape,stretch,grow,paged);
+    return printViaOverlay(innerHTML,landscape,stretch,grow,paged,spread);
   }
 
   const old=document.getElementById('sg-print-frame'); if(old) old.remove();
@@ -1559,7 +1667,7 @@ function printDocument(innerHTML,opt){
     const cleanup=()=>{ if(done)return; done=true; setTimeout(()=>{ fr.remove(); },1000); };
     try{ fr.contentWindow.addEventListener('afterprint',cleanup); }catch(err){}
     try{ fr.contentWindow.focus(); fr.contentWindow.print(); }
-    catch(err){ cleanup(); return printViaOverlay(innerHTML,landscape,stretch,grow,paged); }
+    catch(err){ cleanup(); return printViaOverlay(innerHTML,landscape,stretch,grow,paged,spread); }
     setTimeout(cleanup,120000);
   };
   const start=()=>{
@@ -1569,12 +1677,11 @@ function printDocument(innerHTML,opt){
   if(doc.readyState==='complete') setTimeout(start,150);
   else fr.addEventListener('load',()=>setTimeout(start,150));
 }
-function printNotebook(db,date,withTotal){
+function notebookPrintHTML(db,date,withTotal){
   const snap=notebookHTML(db,date,withTotal);
   const host=document.createElement('div');
   host.appendChild(snap.firstElementChild);
   if(withTotal){
-    // totals को detached DOM में ही inject करो
     const T=computeTotals(db);
     const q=s=>host.querySelector(s);
     q('#col-rokad')?.insertAdjacentHTML('beforeend', totalBlockHTML(T.rokadAdd,T.rokadAC,T.rokadFinal,'रोकड + नगदी बिक्री',grandBlockHTML(T)));
@@ -1583,7 +1690,44 @@ function printNotebook(db,date,withTotal){
     q('#col-kharch')?.insertAdjacentHTML('beforeend', `<div class="total-block"><div class="t-line"></div>
       <div class="t-row green"><span class="t-num">${fmt(T.kharchT)}</span><span class="t-lbl final-name">→ नगद खर्च Total</span></div></div>`);
   }
-  printDocument(host.innerHTML,{landscape:true,stretch:true,grow:true});
+  return host.innerHTML;
+}
+/* Print तभी जब Notebook पूरी हो: गेहूँ (माल आवत) का Rate खाली हो तो पहले यहीं भरवाओ.
+   Nett Weight बाद में भी चलेगा — उस पर Print नहीं रुकता. */
+function maalRateMissing(db){
+  return (db.maal||[]).map((r,i)=>({r,i})).filter(({r})=>r && !r.cut && r.kind!=='simple' && !(parseFloat(r.rate)>0));
+}
+function askWheatRates(db,date,miss,done){
+  popup({
+    title:'🌾 पहले गेहूँ का Rate भरें — '+esc(date),
+    body:`<div class="pp-note">माल आवत खाते में <b>${miss.length}</b> entry का Rate खाली है। Rate भरने के बाद ही Notebook Print होगा।<br>Nett Weight बाद में भी भर सकते हैं।</div>
+      ${miss.map(({r},j)=>`<div class="f-row"><label>#${esc(String(r.serial??''))} ${esc(r.name||'')}</label><input type="number" class="wr-rate" data-j="${j}" inputmode="decimal" step="any" placeholder="Rate"></div>`).join('')}`,
+    foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="wr-save">✓ Save &amp; Print</button></div>`,
+    onOpen(bk){
+      const inputs=[...bk.querySelectorAll('.wr-rate')];
+      setTimeout(()=>{ try{ inputs[0].focus(); }catch(_){} },50);
+      bk.querySelector('#wr-save').addEventListener('click',()=>{
+        const vals=inputs.map(x=>parseFloat(x.value));
+        if(vals.some(v=>!(v>0))){ toast('सभी Rate भरें — तभी Print होगा'); return; }
+        const live=date===CUR_DATE;
+        let target=DB;
+        if(!live){ try{ target=JSON.parse(localStorage.getItem('sg_nb_'+date)); }catch(e){ target=null; } }
+        const same=({r,i})=>{ const t=target&&Array.isArray(target.maal)&&target.maal[i]; return t && String(t.serial)===String(r.serial) && (t.name||'')===(r.name||''); };
+        if(!miss.every(same)){ closePopup(); toast('Notebook बदल गई है — दोबारा Print दबाएँ'); return; }
+        miss.forEach(({r,i},j)=>{
+          target.maal[i].rate=vals[j]; r.rate=vals[j];
+          logChange({sec:CHG_SEC.maal,what:'Rate भरा (Print)',name:r.name||'entry',neu:vals[j],note:'#'+(r.serial??'')+' · Notebook '+date});
+        });
+        if(live){ save(); renderAll(); } else localStorage.setItem('sg_nb_'+date,JSON.stringify(target));
+        closePopup(); done();
+      });
+    }
+  });
+}
+function printNotebook(db,date,withTotal){
+  const miss=maalRateMissing(db);
+  if(miss.length){ askWheatRates(db,date,miss,()=>printNotebook(db,date,withTotal)); return; }
+  printDocument(notebookPrintHTML(db,date,withTotal),{landscape:true,spread:true});
 }
 
 /* triple-click date → direct print (with total) */
@@ -2073,11 +2217,13 @@ $('#ph-print-btn').addEventListener('click',()=>{
     body:`<div class="print-choice">
         <button id="pc-atta"><span class="pc-ico">🧾</span>Atta Print<br><small style="color:#8a94a6">आटा / सत्तू / बेसन Receipt</small></button>
         <button id="pc-wheat"><span class="pc-ico">🌾</span>Wheat Print<br><small style="color:#8a94a6">गेहूँ Slip — Serial से auto fill</small></button>
-      </div>`,
+      </div>
+      <button type="button" class="wf-open" id="pc-wfill">🌾 Wheat Fill Complete &amp; More<small>सभी Wheat receipt · Nett Weight / Rate भरें</small></button>`,
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">Cancel</button>`,
     onOpen(bk){
       bk.querySelector('#pc-atta').addEventListener('click',()=>{ location.href='atta-receipt.html'; });
       bk.querySelector('#pc-wheat').addEventListener('click',()=>{ location.href='wheat-slip.html'; });
+      bk.querySelector('#pc-wfill').addEventListener('click',()=>{ closePopup(); go('wheatfill'); });
     }
   });
 });

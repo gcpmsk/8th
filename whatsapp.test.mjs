@@ -329,13 +329,12 @@ await test('wa_handle returns interactive JSON for n8n, and log aliases still wo
   const l = await db.query("SELECT phone, dir, body->>'text' AS t FROM wa_log WHERE msg='x'");
   assert.deepEqual(l.rows[0], { phone: '91', dir: 'in', t: 'x' });
 });
-await test('WhatsApp tile on Home + 💬 WhatsApp (Objection) button in Order Book header', async () => {
+await test('WhatsApp tile on Home only; Order Book header has no WhatsApp button', async () => {
   const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
   const admin = await readFile(new URL('./wa-admin.js', import.meta.url), 'utf8');
   assert.equal((html.match(/id="wa-main-btn"/g) || []).length, 1);
-  assert.equal((html.match(/id="ob-wa-btn"/g) || []).length, 1);
-  assert.ok(html.indexOf('id="ob-wa-btn"') > html.indexOf('id="orderbook-screen"'));
-  assert.ok(admin.includes("'ob-wa-btn'"));
+  assert.equal((html.match(/id="ob-wa-btn"/g) || []).length, 0);
+  assert.ok(!admin.includes('ob-wa-btn'));
   assert.ok(html.indexOf('id="wa-main-btn"') > html.indexOf('id="home-screen"'));
   assert.ok(html.indexOf('id="wa-main-btn"') < html.indexOf('id="notebook-screen"'));
   assert.ok(!admin.includes("querySelector('#orderbook-screen .ob-top')"));

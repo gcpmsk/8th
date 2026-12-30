@@ -1,4 +1,4 @@
-import { clearSession, configured, hasSession, login } from '../_lib/session.js';
+import { clearSession, configured, hasSession, login, renew } from '../_lib/session.js';
 
 function reply(status, cookie) {
   const headers = {'Content-Type':'application/json', 'Cache-Control':'no-store'};
@@ -7,7 +7,7 @@ function reply(status, cookie) {
 }
 export async function onRequestGet({request,env}) {
   if (!configured(env)) return reply(503);
-  return reply(await hasSession(request,env) ? 200 : 401);
+  return await hasSession(request,env) ? reply(200, await renew(env)) : reply(401);
 }
 export async function onRequestPost({request,env}) {
   if (request.headers.get('Origin') !== new URL(request.url).origin ||

@@ -55,11 +55,6 @@
     e.preventDefault();
     if(!submit.disabled) start({phone:form.elements.phone.value,password:form.elements.password.value});
   });
-  document.getElementById('logout').addEventListener('click',async()=>{
-    try {
-      if(await session({logout:true})) location.replace('/');
-    } catch { window.alert('Logout नहीं हुआ। कनेक्शन जाँचें।'); }
-  });
   window.addEventListener('pageshow',e=>{if(e.persisted) location.reload();});
   start();
 })();

@@ -123,3 +123,48 @@ test('Creditors Paid on an older bill writes once to today, preserves alias and 
   click('[data-go="notebook"]'); w.openNagad(0);q('#ng-amt').value='800';click('#ng-save');
   assert.equal(nb().nagad[0].billDate,old); assert.equal(w.tvBuild().cred[0].due[0].remaining,400);
 });
+
+test('Logout और Order Book का WhatsApp button नहीं; Wheat Fill page अधूरी RST receipt लाल दिखाता और भरता है',async t=>{
+  const db=database(), slips='sg_wrcpt_'+today;
+  db.get(key).value.maal=[{serial:1,kind:'rst',name:'Ram',address:'Bikram',pic:10,rst:'758',gross:280,rate:null},
+    {serial:2,kind:'fill',name:'Shyam',weights:[50,50],fillTotal:100,rate:27}];
+  db.set(slips,{key:slips,updated_at:1,value:[{serial:1,no:'31',mode:'rst',name:'Ram',address:'Bikram',bags:'10',gross:'280',tare:'',net:'',totalWt:0,rate:0,finalPay:0}]});
+  const {w,q,click,nb}=await browser(t,db,{hash:'#print'});
+  const rows=sel=>w.document.querySelectorAll(sel).length;
+  const type=(sel,v)=>{ q(sel).value=v; q(sel).dispatchEvent(new w.Event('input',{bubbles:true})); };
+  assert.equal(q('#logout'),null); assert.equal(q('#ob-wa-btn'),null); assert.ok(q('#wa-main-btn'));
+  click('#ph-print-btn'); assert.ok(q('#pc-atta') && q('#pc-wheat')); click('#pc-wfill');
+  assert.ok(q('#wheatfill-screen.active'));
+  assert.equal(rows('.wf-row'),2); assert.equal(rows('.wf-row.red'),1);       // FILL वाली लाल नहीं
+  assert.match(q('.wf-row.red').textContent,/Ram.*Nett Weight बाक़ी/s); assert.equal(q('.wf-row.red .wf-no').textContent,'31');
+  type('#wf-q','shyam'); assert.equal(rows('.wf-row'),1); assert.equal(rows('.wf-row.red'),0);
+  type('#wf-q',''); click('[data-wffill]');
+  type('#wf-tare','10'); assert.equal(q('#wf-nett').value,'270');
+  type('#wf-rate','27'); click('#wf-save');
+  assert.equal(nb().maal[0].nett,270); assert.equal(nb().maal[0].rate,27); assert.equal(nb().maal[0].tare,10);
+  const slip=JSON.parse(w.localStorage.getItem(slips))[0];
+  assert.equal(slip.net,'270.00'); assert.equal(slip.finalPay,7290);
+  assert.equal(rows('.wf-row.red'),0); assert.equal(rows('[data-wffill]'),0);
+  assert.equal(w.tvBuild().cred.find(p=>p.key==='RAM').bal,7290);
+  const doc=w.printDocHTML('<div class="notebook"></div>',true,false,true);
+  assert.match(doc,/class="sp sp-l"/); assert.match(doc,/class="sp sp-p"/); assert.match(doc,/orientation:portrait/);
+});
+
+test('Notebook print गेहूँ का Rate भरने के बाद ही होता है; Change View क्या बदला और कितनी बार दिखाता है',async t=>{
+  const db=database();
+  db.get(key).value.maal=[{serial:1,kind:'rst',name:'Ram',address:'Bikram',pic:5,rate:null}];
+  const {w,q,click,nb}=await browser(t,db,{hash:'#notebook'});
+  let printed=0; w.printDocument=()=>{ printed++; };
+  for(let i=0;i<3;i++) click('#nb-date-l');
+  await wait(520);
+  assert.equal(printed,0); assert.equal(w.document.querySelectorAll('.wr-rate').length,1);
+  click('#wr-save'); assert.equal(printed,0);                                   // खाली Rate → Print नहीं
+  q('.wr-rate').value='27'; click('#wr-save');
+  assert.equal(printed,1); assert.equal(nb().maal[0].rate,27); assert.equal(nb().maal[0].nett,undefined);
+  w.openMaalRate(0); q('#mr-rate').value='28'; click('#mr-save');
+  w.openMaalRate(0); q('#mr-rate').value='29'; click('#mr-save');
+  click('#rec-chg-btn');
+  const text=q('#chg-body').textContent;
+  assert.match(text,/कुल 3 बदलाव/); assert.match(text,/Rate भरा \(Print\)/);
+  assert.match(text,/Rate: 27 → 28/); assert.match(text,/Rate: 28 → 29/); assert.match(text,/#3 · कुल 3 बार/);
+});

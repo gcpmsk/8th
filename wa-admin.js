@@ -134,7 +134,7 @@ async function waObjPopup(){
   .wa-bub{max-width:82%;padding:6px 10px;border-radius:10px;font-size:14px;line-height:1.4;box-shadow:0 1px 1px rgba(0,0,0,.15);word-break:break-word}
   .wa-bub small{display:block;text-align:right;font-size:11px;color:#777;margin-top:2px}
   .wa-bub.in{align-self:flex-start;background:#fff}.wa-bub.out{align-self:flex-end;background:#d9fdd3}
-    #wa-main-btn .n,#ob-wa-btn .n{background:#e74c3c;color:#fff;border-radius:10px;padding:0 6px;margin-left:4px;font-size:12px}`;
+    #wa-main-btn .n{background:#e74c3c;color:#fff;border-radius:10px;padding:0 6px;margin-left:4px;font-size:12px}`;
   document.head.appendChild(css);
   /* 💬 WhatsApp button → 📣 Objection · 🧾 Receipts (failed) · 💬 Chats */
   function waMainPopup(){
@@ -154,7 +154,7 @@ async function waObjPopup(){
   window.waMainPopup=waMainPopup;
   const wire=()=>{
     /* Home tile + Order Book header — दोनों जगह 💬 WhatsApp → 📣 Objection */
-    const bs=['wa-main-btn','ob-wa-btn'].map(id=>document.getElementById(id)).filter(Boolean); if(!bs.length) return;
+    const bs=['wa-main-btn'].map(id=>document.getElementById(id)).filter(Boolean); if(!bs.length) return;
     bs.forEach(b=>b.addEventListener('click',waMainPopup));
     const upd=()=>{
       const n=waOpenCount();

@@ -147,7 +147,7 @@ Production → Settings → Variables and secrets → **Add → Secret**:
 - `APP_SESSION_SECRET`: a separate password-manager-generated random secret of at least 32 characters.
 
 Keep `DATABASE_URL` and the WhatsApp secrets. Redeploy after saving. Do not use production data in untrusted preview builds.
-Login uses a 12-hour Secure, HttpOnly cookie. Logout clears it; rotating any of the three values invalidates existing sessions.
+Login uses a 400-day Secure, HttpOnly cookie that is renewed every time the app opens, and there is no Logout button, so a device stays signed in. To sign every device out, change `APP_LOGIN_PASSWORD` or `APP_SESSION_SECRET`; rotating any of the three values invalidates existing sessions.
 The device retains offline ledger data and pending writes, so use trusted devices. External clients of `/api/sync` now require the owner session.
 
 **Print:** Debtors / Creditors prints the full ledger regardless of search or area, with WhatsApp and Mobile columns and repeating headers. Notebook and S.Book fit one A4 landscape sheet (use 100% scale and disable browser headers/footers). Verify all non-cancelled **Atta** receipts for that date first; Wheat slips have no verification step. For older dates, click a pending receipt in the S.Book print notice, enter its SI No and select the recipient. No PostgreSQL migration needed: verification is stored with each receipt in `sg_store`.
@@ -781,3 +781,15 @@ SELECT objection_id,delivery,last_error,meta_id FROM wa_decisions ORDER BY updat
 - **Creditors list में Staff भी** (👷 Staff tag) — और Bora (🧺) · Daal (🥣) · Roast (🔥) की tag भी दिखती है। Other → Bora/Staff/Daal/Roast वाले अलग screens पहले जैसे हैं।
 - **PostgreSQL**: कोई नयी table नहीं। नयी VIEW `sg_tally_uploads` के लिए `schema.sql` का आख़िरी हिस्सा Adminer में एक बार paste → Execute करें (optional)।
 - Tests: `npm test` (`tally.test.mjs`, jsdom)।
+
+---
+
+## December 2026 update
+
+- **Logout हटाया** — Home पर Logout button नहीं है और login अपने आप खत्म नहीं होता (ऊपर Login section देखें).
+- **Notebook / S.Book print** — हमेशा एक ही page पर, पूरा page भरकर, चाहे कितनी भी entry हो. A4 और Letter दोनों पर चलता है. Tablet पर page खड़ा (portrait) हो तो दोनों पन्ने ऊपर-नीचे छपते हैं; आड़ा (landscape) हो तो अगल-बगल.
+- **Notebook print से पहले गेहूँ का Rate** — माल आवत खाते में किसी Wheat entry का Rate खाली हो तो Print दबाने पर पहले Rate भरने का popup आता है; भरने के बाद ही print होता है. Nett Weight खाली रह सकता है.
+- **S.Book print** — उस तारीख़ की सभी Atta receipt (Receipt Details) Verify होने के बाद ही.
+- **Print → 🖨️ Print → 🌾 Wheat Fill Complete & More** (`wheatfill.js`) — सभी तारीख़ों की Wheat receipt, नयी तारीख़ ऊपर; नाम / पता / RST / Receipt No से खोज; RST वाली receipt में Nett Weight न हो तो लाल (FILL वाली नहीं); ✏️ Fill से RST No, Gross, Tare, Nett, Rate भरें — Notebook, Wheat slip और Creditors का बकाया साथ में update होता है.
+- **Record Book → 🕘 Change View** — हर बदलाव में क्या बदला (पुराना → नया), वही entry कुल कितनी बार बदली, दिन-वार गिनती और खोज. पुराने record में सिर्फ़ नयी रकम है; "पुराना → नया" इस update के बाद के बदलावों में दिखेगा.
+- **Order Book** — ऊपर का 💬 WhatsApp button हटाया (Home पर WhatsApp tile है).
