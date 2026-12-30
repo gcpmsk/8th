@@ -1,4 +1,4 @@
-// CHAT AI: /api/ai (login, key, fallback) और browser के सुरक्षा नियम. Google को कोई असली call नहीं जाती.
+// AI ball: /api/ai (login, key, voice token, fallback) और browser के सुरक्षा नियम. Google को कोई असली call नहीं जाती.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -66,6 +66,17 @@ await test('मुफ़्त limit ख़त्म हो तो अगला 
   assert.equal((await call({ action: 'chat', contents: hi })).body.code, 'limit');
 });
 
+await test('voice के लिए browser को थोड़ी देर का token मिलता है, असली key नहीं', async () => {
+  sent = [];
+  google = () => [200, { name: 'auth_tokens/abc' }];
+  assert.equal((await call({ action: 'live', n: 0 }, {})).status, 401); assert.equal(sent.length, 0);
+  const r = await call({ action: 'live', n: 0 });
+  assert.deepEqual([r.body.token, r.body.model], ['auth_tokens/abc', 'gemini-live-1']); assert.doesNotMatch(JSON.stringify(r.body), /good-key/);
+  assert.equal(sent[0].body.uses, 1); assert.ok(new Date(sent[0].body.expireTime) - Date.now() <= 30 * 60e3);
+  assert.equal((await call({ action: 'live', n: 1 })).body.model, 'gemini-4-live'); assert.equal((await call({ action: 'live', n: 2 })).status, 400);
+  google = () => [429, { error: { message: 'quota' } }]; assert.equal((await call({ action: 'live', n: 0 })).body.code, 'limit');
+});
+
 const today = new Date().toLocaleDateString('en-GB').replaceAll('/', '-'), nbKey = 'sg_nb_' + today;
 async function app(t) {
   const read = f => fs.readFileSync(new URL('dist/' + f, import.meta.url), 'utf8'), errors = [];
@@ -105,4 +116,23 @@ await test('गलत entry 4 click से कटती है; password box AI 
   A.turn(); assert.equal((await A.run('final_submit')).status, 'done'); assert.equal(nb().maal[0].cut, true);
   w.askPassword(() => {}); const seen = await A.run('read_screen');
   assert.ok(q('#live-popup input[type=password]')); assert.ok(!seen.controls.some(c => 'value' in c));
+});
+
+await test('"नहीं / सही नहीं / गलत है" हाँ नहीं है; "और कुछ नहीं, कर दो" हाँ है', async t => {
+  const { w, nb, perm } = await app(t), A = w.sgAI, full = { name: 'Sita', address: 'Mansi', amount: 500, mode: 'cash', done: true };
+  perm({ jama: true }); await A.run('jama_entry', full);
+  for (const no of ['नहीं', 'यह सही नहीं है', 'मत करो', 'nahi abhi mat karo', 'रुको ठीक से देखता हूँ', 'रकम गलत है, ठीक करो', 'मौसम कैसा है']) {
+    A.turn(no); assert.equal((await A.run('final_submit')).status, 'confirm_first', no);
+  }
+  assert.equal(nb().jama?.length || 0, 0);
+  A.turn('और कुछ नहीं, ठीक है कर दो'); assert.equal((await A.run('final_submit')).status, 'done'); assert.equal(nb().jama.length, 1);
+});
+
+await test('chat window नहीं, सिर्फ़ ball; बिना mic वाले browser में साफ़ संदेश और ball बंद', async t => {
+  const { q, w } = await app(t);
+  assert.ok(q('#ai-ball')); assert.equal(q('#ai textarea'), null); assert.equal(q('#chat-ai-btn'), null);
+  q('#ai-ball').click(); await wait(500);
+  assert.equal(w.sgAI.voice.on, false); assert.match(q('#ai-cap').textContent, /Chrome/);
+  for (let i = 0; i < 3; i++) q('#ai-ball').click();
+  await wait(50); assert.ok(q('#ai-set-key')); assert.equal(q('#ai-sheet').hidden, false);
 });

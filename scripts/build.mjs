@@ -10,7 +10,7 @@ await mkdir('dist');
 // content URL; keep plain filenames for tabs still running the old HTML.
 const assets = new Map();
 for (const file of ['sg-login.js','sg-sync.js','sg-search.js','app.js','sbook.js','wheatfill.js','orderbook.js',
-  'tally.js','setrate.js','wa-admin.js','call.js','emergency.js','sg-ai.js','sg-extra.css']) {
+  'tally.js','setrate.js','wa-admin.js','call.js','emergency.js','sg-orb.js','sg-ai.js','sg-extra.css']) {
   const {code} = await transform(await readFile(file,'utf8'), {...options,loader:file.endsWith('.css')?'css':'js'});
   const hash = createHash('sha256').update(code).digest('hex').slice(0,16);
   const versioned = file.replace(/\.(js|css)$/, `.${hash}.$1`);

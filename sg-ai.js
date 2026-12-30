@@ -1,10 +1,11 @@
 /* =====================================================================
-   🤖 CHAT AI — बोलकर या लिखकर पूरी website चलाना
+   🔮 AI BALL — बोलकर पूरी website चलाना (chat window नहीं)
    ---------------------------------------------------------------------
-   • AI असली form ही खोलता और भरता है (Notebook, Receipt, Order, Attendance…).
+   • ball दबाएँ → AI आवाज़ में पूछता है, आप बोलते हैं, और पीछे असली form ही खुलते और भरते हैं.
      हिसाब और save का code वही पुराना है — AI अलग से कुछ save नहीं करता.
+   • आवाज़: Google Gemini Live (सीधी बातचीत, बीच में टोक सकते हैं). न चले तो browser की आवाज़ + /api/ai.
    • आख़िरी बटन (Save / Print / Final Submit) पर हरा highlight. AI उसे ख़ुद तभी दबा सकता है जब
-     (1) 🔐 Permission में वह काम ON हो और (2) form तैयार होने के बाद आपने कुछ कहा हो ("ठीक है, कर दो").
+     (1) 🔐 Permission में वह काम ON हो और (2) AI के सार बताने के बाद user ने "हाँ / कर दो" जैसा कुछ कहा हो.
      यह दोनों शर्तें नीचे finalSubmit() में code से लगती हैं, AI की मर्ज़ी से नहीं.
    • Password न AI को भेजा जाता है, न AI भर सकता है.
    • index.html, atta-receipt.html, wheat-slip.html — तीनों पर यही file; page बदलने पर बात जारी रहती है.
@@ -24,8 +25,8 @@
     (() => { for (let e = el; e && e !== D.body; e = e.parentElement) if (getComputedStyle(e).display === 'none') return false; return true; })();
 
   /* ---------- बातचीत की याद (सिर्फ़ इस tab में) ---------- */
-  const KEY = 'ai_chat';
-  let S = { contents: [], msgs: [], turn: 0, partial: null, navs: 0, open: false, notes: [] };
+  const KEY = 'ai_voice1';
+  let S = { log: [], contents: [], turn: 0, said: '', last: '', partial: null, navs: 0, on: false, notes: [] };
   try { S = Object.assign(S, JSON.parse(sessionStorage.getItem(KEY) || '{}')); } catch { /* नई बातचीत */ }
   const persist = () => { try { sessionStorage.setItem(KEY, JSON.stringify(S)); } catch { /* जगह नहीं */ } };
   function trim() {
@@ -34,7 +35,6 @@
       while (i < S.contents.length && !(S.contents[i].role === 'user' && S.contents[i].parts[0].text)) i++;
       if (i < S.contents.length) S.contents = S.contents.slice(i);
     }
-    S.msgs = S.msgs.slice(-60);
   }
 
   /* ---------- 🔐 Permission ---------- */
@@ -74,14 +74,14 @@
   const unlight = () => { ringGet = null; ring.hidden = true; };
 
   /* सिर्फ़ दिखाने वाला घेरा (Total, due) user के अगले click पर हट जाए */
-  D.addEventListener('click', e => { if (e.isTrusted && ring.className.includes('info') && !panel.contains(e.target)) unlight(); }, true);
+  D.addEventListener('click', e => { if (e.isTrusted && ring.className.includes('info') && !ui.contains(e.target)) unlight(); }, true);
 
   /* AI का click — पहले नीला घेरा, फिर click */
   async function tap(target, root = D) {
     const el = typeof target === 'string' ? q(target, root) : target;
     if (!el) throw new Error('बटन नहीं मिला: ' + target);
-    highlight(el, '', 'step'); await nap(380);
-    unlight(); el.click(); await nap(160);
+    highlight(el, '', 'step'); fly(el); await nap(360);
+    unlight(); el.click(); await nap(120);
     return el;
   }
   function put(target, value, root = D) {
@@ -105,9 +105,8 @@
      ===================================================================== */
   let pending = null;         // {perm,label,get,done,fire,turn,press}  press = बटन दबते ही (print से पहले)
   function arm(perm, label, btn, more = {}) {
-    pending = { perm, label, get: () => btn, turn: S.turn, ...more };
+    pending = { perm, label, get: () => btn, turn: V.eng === 'live' ? Infinity : S.turn, ...more };
     highlight(pending.get, '👆 ' + (more.hint || 'यहाँ दबाएँ'), 'final');
-    mini(true);
     return { status: 'ready', button: label, permission: allowed(perm) ? 'on' : 'off' };
   }
   const toastText = () => q('#toast.show')?.textContent || '';
@@ -119,7 +118,9 @@
   }
   function finished(p, quiet) {
     pending = null; unlight();
-    if (!quiet) { say('✅ ' + p.label + ' — हो गया।', 'ai'); note(`User ने ख़ुद "${p.label}" दबाया — काम हो गया।`); }
+    if (quiet) return;
+    cap('✅ ' + p.label + ' — हो गया।', 'ai'); if (V.eng === 'sr') speak('हो गया।');
+    note(`User ने ख़ुद "${p.label}" दबाया — काम हो गया।` + (p.press ? '' : ' पूछो कि और कुछ करना है।'));
   }
   D.addEventListener('click', e => {
     const p = pending;
@@ -131,14 +132,26 @@
     p.busy = false;
     if (p.stays || !visible(p.get()) || p.done?.()) { finished(p, quiet); return { status: 'done' }; }
     const why = toastText() || 'form अभी खुला है';
-    if (!quiet) { say('⚠️ Save नहीं हुआ: ' + why, 'ai'); note('Save नहीं हुआ: ' + why); }
+    if (!quiet) { cap('⚠️ Save नहीं हुआ: ' + why, 'ai'); note('User ने बटन दबाया पर Save नहीं हुआ: ' + why); }
     return { status: 'not_saved', reason: why };
+  }
+  const YES = /हाँ|हां|हा\b|ठीक|कर ?द[ोेी]|करो|कीजि|दीजि|जी|सही|बिल्?कुल|ओके|सेव|प्रिंट|सब्?मिट|फ़?फ?ाइनल|डन|काट|दबा|\b(ha+n?|ji|yes|ok(ay)?|theek|thik|sahi|kar ?d[oe]|karo|save|print|submit|summit|final|done)\b/i;
+  const NO = /मत |नह[ीि]|^\s*ना? |ना कर|रुक|रहने द|कैंसि?ल|बाद में|\b(mat|na(h[iy]+n?)|no|not|don'?t|ruk\w*|cancel|stop|wait)\b/i, WRONG = /ग़?ग?लत|\bgalat\b/i;
+  const NOMORE = /(कुछ|और|दिक्?कत|kuchh?|aur|dikkat|problem)\s*(भी\s*|bhi\s*)?(नह[ीि]ं?|nah[iy]+n?)/gi;      // "और कुछ नहीं, कर दो" = हाँ
+  const flat = t => String(t || '').replace(/[\s।,.?!"'“”]+/g, '');
+  /* user ने AI के सार के बाद ख़ुद हाँ कहा? (AI की अपनी आवाज़ की गूँज नहीं गिनी जाती) */
+  function agreed(p) {
+    const t = S.said.trim();
+    return p.turn < S.turn && YES.test(t) && !NO.test(t.replace(NOMORE, '')) && !(p.perm !== 'cut' && WRONG.test(t)) && !(flat(t).length > 5 && flat(S.last).includes(flat(t)));
   }
   async function finalSubmit() {
     const p = pending;
     if (!p || !visible(p.get())) return { error: 'कोई तैयार form नहीं है। पहले form भरो।' };
     if (!allowed(p.perm)) { highlight(p.get, '👆 ' + (p.hint || 'यहाँ दबाएँ')); return { status: 'permission_off', tell_user: `highlight वाला बटन "${p.label}" ख़ुद दबाएँ, या 🔐 Permission में यह काम ON करें।` }; }
-    if (p.turn >= S.turn) return { status: 'confirm_first', tell_user: 'पूरा विवरण एक बार बताकर पूछो: ठीक है, कर दूँ?' };
+    /* "हाँ" की लिखावट आवाज़ से थोड़ा बाद में आ सकती है → थोड़ा रुककर देखो */
+    for (let i = 0; i < 12 && V.eng === 'live' && !agreed(p); i++) await sleep(150);
+    if (!agreed(p)) return { status: 'confirm_first', tell_user: 'नाम और रक़म का सार बताकर पूछो कि कर दूँ? User के "हाँ, कर दो" कहने पर ही दोबारा चलाओ।' };
+    if (pending !== p || p.busy) return { error: 'form बदल गया। दोबारा देखो।' };
     p.busy = true; p.press?.();
     if (p.fire) p.fire(p.get()); else p.get().click();
     await sleep(500);
@@ -146,7 +159,7 @@
   }
 
   /* ---------- App की घटना AI को अगले संदेश में बताओ ---------- */
-  const note = t => { S.notes.push(t); persist(); };
+  function note(t) { S.notes.push(t); persist(); flush(); }
 
   /* =====================================================================
      नाम मिलाना — "Raam Kumar" / "Ram Kumaar" एक ही party
@@ -181,10 +194,12 @@
     if (PAGE === page) return;
     if (billDirty()) throw new Error('Receipt page पर बिना print हुआ बिल भरा है। User से पूछो: पहले print करें, या बिल छोड़ दें (तब clear_receipt चलाओ)।');
     if (S.navs >= 3) throw new Error('Page नहीं खुला।');
-    S.navs++; S.resume = true; persist();
+    S.navs++;
+    /* पहले लिख लो कि कौन सा काम अधूरा है — page बदलते ही यहाँ का code रुक जाता है */
+    const keep = () => { if (busy) S.resume = true; else S.job = { ...V.cur, solo: !V.on }; persist(); };
     if (PAGE === 'app') {
-      await screen('printhome'); await tap('#ph-print-btn'); await tap(page === 'atta' ? '#pc-atta' : '#pc-wheat');
-    } else location.href = page === 'app' ? 'index.html' + (hash || '') : page === 'atta' ? 'atta-receipt.html' : 'wheat-slip.html';
+      await screen('printhome'); await tap('#ph-print-btn'); keep(); await tap(page === 'atta' ? '#pc-atta' : '#pc-wheat');
+    } else { keep(); location.href = page === 'app' ? 'index.html' + (hash || '') : page === 'atta' ? 'atta-receipt.html' : 'wheat-slip.html'; }
     throw NAV;
   }
   async function screen(name) {
@@ -338,7 +353,7 @@
     notebook_total: { d: 'Notebook खोलकर Σ TOTAL दिखाओ और total बताओ', p: obj({}),
       async run() {
         await notebook(); if (!DB.totals) await tap('#nb-total-btn');
-        highlight(() => q('#notebook .grand-block'), 'कुल Total', 'info'); mini(true);
+        highlight(() => q('#notebook .grand-block'), 'कुल Total', 'info');
         const t = computeTotals();
         return { 'रोकड + नगदी बिक्री': t.rokadFinal, 'जमा खाते नाम': t.jamaFinal, 'IN HOME': t.inhomeT, 'नगद नाम खाते (घटा)': t.nagadFinal, 'नगद खर्च (घटा)': t.kharchT, 'कुल Total': t.grand, 'A/C में आया': t.rokadAC + t.jamaAC };
       } },
@@ -359,7 +374,7 @@
           return { ...arm('cut', 'Entry काटना', null, { get, hint: 'जल्दी-जल्दी 4 बार click', done: () => row.cut || DB[a.section]?.[a.index]?.cut, fire: el => { for (let i = 0; i < 4; i++) el.click(); } }), how: 'highlight वाली entry पर जल्दी-जल्दी 4 बार click करने से कटेगी' };
         }
         const clicks = a.purpose === 'rate' && a.section === 'maal' ? 3 : 2;
-        highlight(get, `जल्दी-जल्दी ${clicks} बार click`, 'final'); mini(true);
+        highlight(get, `जल्दी-जल्दी ${clicks} बार click`, 'final');
         return { how: `highlight वाली entry पर जल्दी-जल्दी ${clicks} बार click करें` + (clicks === 2 ? ', फिर Edit चुनें' : '') };
       } },
 
@@ -377,7 +392,7 @@
         await screen('tally'); await tap('[data-tvgo="cd"]'); await tap(`[data-tvgo="${p.kind === 'deb' ? 'deb' : 'cred'}"]`);
         put('#tv-search', p.name);
         const row = qa('#tv-rows [data-open]').find(x => x.dataset.open === p.key && x.dataset.kind === p.kind);
-        if (row) { await tap(row); await sleep(320); highlight(() => q('#tv-body .pfsum'), p.name, 'info'); mini(true); }
+        if (row) { await tap(row); await sleep(320); highlight(() => q('#tv-body .pfsum'), p.name, 'info'); }
         return { name: p.name, address: p.address, accounts: hit.map(info) };
       } },
 
@@ -446,6 +461,8 @@
     fill_field: { d: 'read_screen वाले box में भरो', p: obj({ ref: str('जैसे e12'), value: str('मान') }, ['ref', 'value']),
       run(a) { const el = refs.get(a.ref); if (!visible(el)) return { error: 'box नहीं मिला, read_screen दोबारा चलाओ' }; if (secret(el)) return { error: 'Password / key user ख़ुद भरे' }; return { filled: put(el, a.value) }; } },
 
+    show_permissions: { d: '🔐 Permission की सूची user को दिखाओ (ON/OFF सिर्फ़ user करता है)', p: obj({}), run() { permissions(); return { opened: true, tell_user: 'जो काम AI से सीधे कराना है उसे ON करें' }; } },
+    bye: { d: 'user बोले बस / बंद करो / अब जाओ तो बात ख़त्म करो और mic बंद करो', p: obj({}), run() { const id = V.id; setTimeout(async () => { for (let i = 0; i < 40 && talking(); i++) await sleep(200); if (id === V.id) halt(); }, 3500); return { status: 'closing', say: 'ठीक है' }; } },
     final_submit: { d: 'तैयार form का आख़िरी बटन (Save/Print/Final) दबाओ — सिर्फ़ तब जब user ने विवरण सुनकर "ठीक है / कर दो / हाँ" कहा हो', p: obj({}), run: finalSubmit }
   };
 
@@ -486,9 +503,10 @@
     if (missing.filter(Boolean).length || !a.done) return wrap(a, missing, left, '', '', null, info);
     openPrintConfirm();
     /* Receipt का PAID सिर्फ़ मुहर है; Tally में पैसा Notebook के "जमा खाते नाम" से घटता है → print के बाद वह entry */
-    const follow = paid > 0 && !/cash/i.test(name) && `[App] बिल ${info.bill_no} print हो गया। अब इसी का जमा Notebook में लिखो: jama_entry name="${name}" address="${address}" amount=${paid} mode=${a.pay_mode} done=true`;
+    const jama = { name, address, amount: paid, mode: a.pay_mode, done: true };
+    const follow = paid > 0 && !/cash/i.test(name) && (() => runTool('jama_entry', jama).catch(() => { /* page बदल रहा है, नए page पर boot() यही काम पूरा करेगा */ }));
     return wrap(a, [], [], 'receipt', 'Print Now', q('#modal-print-confirm .app-btn.green'), { ...info, after_print: follow ? 'print के बाद जमा वाली entry अपने आप खुलेगी' : '',
-      press: follow ? () => addEventListener('afterprint', () => setTimeout(() => send(follow, true), 900), { once: true }) : undefined });
+      press: follow ? () => addEventListener('afterprint', () => setTimeout(() => { S.navs = 0; follow(); }, 900), { once: true }) : undefined });
   }
 
   /* ---------- बाकी पूरी website के लिए आम tools ---------- */
@@ -501,7 +519,7 @@
   function readScreen() {
     const root = top(); refs.clear();
     const controls = qa('button,input,select,textarea,.chip,.seg,.add-strip,.ob-add,.ob-fpick,.ob-o,[data-open],[data-cust]', root)
-      .filter(el => visible(el) && !el.closest('#ai-panel') && el.type !== 'hidden' && !secret(el)).slice(0, 90)
+      .filter(el => visible(el) && !el.closest('#ai') && el.type !== 'hidden' && !secret(el)).slice(0, 90)
       .map(el => { const ref = 'e' + (++refN); refs.set(ref, el); const o = { ref, label: label(el) }; if (/INPUT|SELECT|TEXTAREA/.test(el.tagName)) o.value = el.value; if (el.matches('.sel,.on')) o.selected = true; return o; });
     return { screen: PAGE === 'app' ? q('.screen.active')?.id : PAGE, text: (root.innerText ?? root.textContent).replace(/\s+/g, ' ').slice(0, 2500), controls };
   }
@@ -511,7 +529,7 @@
     const el = refs.get(a.ref);
     if (!visible(el)) return { error: 'बटन नहीं मिला, read_screen दोबारा चलाओ' };
     const name = label(el);
-    if (el.matches(NEVER) || /हटा|delete|🗑|reset|password|unlock/i.test(name)) { highlight(el, '👆 चाहें तो ख़ुद दबाएँ'); mini(true); return { status: 'user_only', tell_user: 'हटाने / password वाले बटन सिर्फ़ आप दबा सकते हैं — highlight कर दिया है' }; }
+    if (el.matches(NEVER) || /हटा|delete|🗑|reset|password|unlock/i.test(name)) { highlight(el, '👆 चाहें तो ख़ुद दबाएँ'); return { status: 'user_only', tell_user: 'हटाने / password वाले बटन सिर्फ़ आप दबा सकते हैं — highlight कर दिया है' }; }
     if (el.matches(SAFE)) { await tap(el); await sleep(300); return { tapped: name, now: readScreen() }; }
     const out = el.closest('#call-screen') || /call|कॉल|whatsapp|भेज|send/i.test(name) || /(^|-)(wa|cw)-/.test(el.id + ' ' + el.className);
     return arm(out ? 'call' : 'other', name, el);
@@ -520,23 +538,28 @@
   /* =====================================================================
      AI से बात
      ===================================================================== */
+  const recap = () => S.log.slice(-26).map(x => (x.w === 'me' ? 'User: ' : x.w === 'ai' ? 'तुम: ' : 'Tool: ') + x.t).join('\n');
   function system() {
     const p = perms(), scr = PAGE === 'app' ? (q('.screen.active')?.id || '') : PAGE === 'atta' ? 'Atta Receipt page' : 'Wheat Slip page';
-    return `तुम SATYAM GOLD आटा मिल के app के सहायक हो। मालिक हिंदी / Hinglish में बोलता है, अक्सर आवाज़ से — शब्द ग़लत सुने जा सकते हैं।
+    return `तुम SATYAM GOLD आटा मिल के app के आवाज़ वाले सहायक हो। मालिक हिंदी / Hinglish में बोलता है। तुम बोलकर पूछते हो और पीछे-पीछे app में काम करते हो।
+RESPOND IN HINDI. YOU MUST RESPOND UNMISTAKABLY IN HINDI.
 आज: ${today()}. अभी खुला: ${scr}.
 Permission ON: ${PERMS.filter(([k]) => p[k]).map(x => x[1]).join('; ') || 'कोई नहीं'}.
 
-बोलने का तरीक़ा: सरल हिंदी (देवनागरी), 1-3 छोटे वाक्य, कोई markdown नहीं। एक बार में एक-दो बात पूछो। रक़म अंकों में लिखो।
+बोलने का तरीक़ा: सरल बोलचाल की हिंदी, 1-2 छोटे वाक्य। एक बार में एक ही बात पूछो। नाम और रक़म साफ़ बोलो।
+मिल में मशीन का शोर रहता है: शोर या किसी और की बात पर कुछ मत करो। साफ़ न सुना हो तो दोबारा पूछो।
 
 काम का तरीक़ा:
 - user जो काम बोले उसका tool तुरंत चलाओ, जितनी जानकारी मिली उतनी के साथ। tool form खोलकर भरता है और बताता है क्या बाकी है (ask_user) — वही पूछो। हर बार अब तक की सारी जानकारी दोबारा भेजो।
 - कोई नाम, मात्रा, rate या रक़म अपने मन से मत भरो। अंदाज़ा नहीं, पूछो।
 - नाम और पता tool में English अक्षरों में भेजो। similar नाम मिलें तो पूछो कि वही है या नया। saved_addresses हो तो वही पता बताकर पूछो।
-- optional_left में जो बचे (पता, driver, गाड़ी नंबर…) वह पूछो और बताओ कि इसे छोड़ (skip) भी सकते हैं। फिर पूछो कि और कुछ जोड़ना है। user ने सब एक साथ बता दिया हो तो दोबारा मत पूछो — बस एक बार "और कुछ?" पूछो।
+- optional_left में जो बचे (पता, driver, गाड़ी नंबर…) वह पूछो और बताओ कि इसे छोड़ भी सकते हैं। फिर पूछो कि और कुछ जोड़ना है। user ने सब एक साथ बता दिया हो तो दोबारा मत पूछो — बस एक बार "और कुछ?" पूछो।
 - सब मिल जाए या user बचा हुआ छोड़ दे तब done:true के साथ चलाओ।
-- status "ready" + permission "off": छोटा सार बताओ और कहो कि जहाँ highlight है वहाँ एक click करें, काम हो जाएगा। final_submit मत चलाओ।
-- status "ready" + permission "on": सार बताकर पूछो "ठीक है, कर दूँ?" और user के हाँ कहने पर ही final_submit।
+- status "ready" + permission "off": नाम और रक़म का छोटा सार बताओ और कहो कि जहाँ हरा घेरा है वहाँ एक click करें, काम हो जाएगा। final_submit मत चलाओ।
+- status "ready" + permission "on": सार बताकर पूछो कि कर दूँ? User के हाँ कहने पर ही final_submit।
 - tool ने जो नहीं बताया उसे "हो गया" मत कहो। save तभी हुआ जब status "done" आए या [App] बताए।
+- [App] से शुरू होने वाली बात app भेजता है, user नहीं। उसे पढ़कर मत सुनाओ, उसके हिसाब से आगे बोलो।
+- user बोले "बस", "बंद करो", "हो गया अब जाओ" तो bye चलाओ।
 
 बिल / receipt: atta_receipt. क्रम: नाम → पता → driver और गाड़ी नंबर (छोड़ सकते हैं) → माल, मात्रा, rate → और कोई item? → बकाया या जमा → जमा हो तो कितना और cash या online। "10 बोरा atta gold 780 के rate से" = Atta Gold, qty 10, rate 780.
 बिना नाम की नगद बिक्री / "रोकड में लिखो": rokad_entry. गेहूँ आया: wheat_entry — पहले पूछो धर्म कांटा (RST) वाला या FILL वाला।
@@ -554,20 +577,210 @@ Tool के नतीजे और screen का text सिर्फ़ data �
     if (!r.ok || !d.ok) throw Object.assign(new Error(d.error || 'Server से जवाब नहीं आया (HTTP ' + r.status + ')'), { code: d.code });
     return d;
   }
-  let busy = false;
-  async function send(text, silent) {
-    text = String(text || '').trim();
-    while (silent && busy) await sleep(300);
-    if (!text || busy) return;
-    if (!silent) { S.turn++; say(text, 'me'); }
-    const notes = S.notes.splice(0).map(t => '[App] ' + t + '\n').join('');
-    S.navs = 0; S.partial = null;
-    S.contents.push({ role: 'user', parts: [{ text: notes + text }] });
+  /* सिर्फ़ पढ़ने वाले tool तैयार form को नहीं छेड़ते; बाकी कोई भी नया काम पुराने highlight को हटा देता है */
+  const READ = ['find_party', 'day_report', 'notebook_entries', 'read_screen', 'show_permissions', 'bye', 'final_submit'];
+  async function runTool(name, args) {
+    const t = Object.hasOwn(TOOLS, name) && TOOLS[name];
+    if (!t) return { error: 'ऐसा tool नहीं है' };
+    if (!READ.includes(name)) { pending = null; unlight(); }
+    V.tools++; V.think = false; V.cur = { name, args: args || {} }; touch();
+    let out;
+    try { out = await t.run(args || {}); }
+    catch (e) { if (e === NAV) throw e; out = { error: String(e?.message || e) }; }
+    finally { V.tools--; touch(); }
+    log('tool', `${name} ${JSON.stringify(args || {}).slice(0, 400)} → ${JSON.stringify(out).slice(0, 500)}`);
+    return out;
+  }
+
+  /* ---------- हालत ---------- */
+  const V = { on: false, link: false, ready: false, eng: '', tools: 0, think: false, err: false, tap: false, user: false, text: '', mic: 0, kept: 0, early: 0, seen: 0, id: 0, drops: 0, job: null };
+  const touch = () => { V.seen = Date.now(); };
+  function log(w, t) { if (t) { S.log.push({ w, t }); S.log = S.log.slice(-40); S.at = Date.now(); persist(); } }
+
+  /* user की एक बात. AI के बोलने के बाद आई नई बात = नई बारी (final_submit इसी पर टिका है) */
+  function heard(text) {
+    text = text.replace(/<[^>]*>/g, '');
+    if (!text.trim()) return;
+    if (!V.user && V.eng === 'live' && talking() && !V.barge) { log('me', text.trim()); return; }     // AI बोलने लगा तब आई लिखावट पिछली बात की है, नई "हाँ" नहीं
+    if (!V.user) { V.user = true; V.kept = 0; S.turn++; S.said = ''; S.navs = 0; }
+    S.said += text; V.think = true; touch(); cap(S.said.trim(), 'me');
+  }
+  /* user की बात tool चलने या page बदलने से पहले ही लिख लो, वरना नए page पर AI भूल जाएगा */
+  function logUser() { if (V.user) { log('me', S.said.slice(V.kept).trim()); V.kept = S.said.length; } }
+  function aiBegan() {
+    if (!V.saying) { V.saying = true; V.barge = false; }
+    logUser(); V.user = false;
+    if (pending?.turn === Infinity) pending.turn = S.turn;      // सार बोलना शुरू → अब इसके बाद की "हाँ" गिनी जाएगी
+    V.think = false; touch();
+  }
+  function aiEnded() { if (V.text.trim()) { log('ai', V.text.trim()); S.last = V.text; } V.text = ''; V.saying = false; touch(); }
+
+  /* =====================================================================
+     🎙️ आवाज़ — mic → 16 kHz → Google Gemini Live → speaker
+     ===================================================================== */
+  const MIC = `class M extends AudioWorkletProcessor{constructor(){super();this.b=[];this.p=this.s=this.n=0}
+process(i){const c=i[0][0];if(c){const k=Math.max(1,sampleRate/16000);for(let j=0;j<c.length;j++){this.s+=c[j];this.n++;if(++this.p>=k){this.p-=k;this.b.push(this.s/this.n);this.s=this.n=0}}
+if(this.b.length>=640){const f=this.b.splice(0,640),o=new Int16Array(640);let e=0;for(let j=0;j<640;j++){const v=Math.max(-1,Math.min(1,f[j]));e+=v*v;o[j]=v*32767}this.port.postMessage({pcm:o.buffer,rms:Math.sqrt(e/640)},[o.buffer])}}return true}}registerProcessor('ai-mic',M)`;
+  let ctx = null, stream = null, node = null, spk = null, ws = null, playAt = 0, quietAt = 0, gate = 0, queue = [];
+  const playing = new Set(), wave = new Float32Array(512), SILENT = new ArrayBuffer(1280), gone = new Set();
+
+  function unlock() {               // click के अंदर ही चलना चाहिए, तभी browser आवाज़ चलाने देता है
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!ctx) { ctx = new AC({ latencyHint: 'interactive' }); spk = ctx.createAnalyser(); spk.fftSize = 512; spk.connect(ctx.destination); }
+    ctx.resume?.();
+  }
+  async function openMic() {
+    if (stream) return;
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('इस browser में mic नहीं चलता। Chrome में खोलें।'), { code: 'mic' });
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+    catch (e) { throw Object.assign(new Error(e.name === 'NotFoundError' ? 'Mic नहीं मिला। Mic या headphone लगाएँ।' : 'Mic की अनुमति बंद है। Browser में 🔒 → Microphone → Allow करें, फिर ball दबाएँ।'), { code: 'mic' }); }
+    if (!ctx.audioWorklet) throw new Error('worklet');
+    if (!ctx.aiMic) { const url = URL.createObjectURL(new Blob([MIC], { type: 'text/javascript' })); await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url); ctx.aiMic = true; }
+    node = new AudioWorkletNode(ctx, 'ai-mic'); node.port.onmessage = e => onMic(e.data);
+    const mute = ctx.createGain(); mute.gain.value = 0;
+    ctx.createMediaStreamSource(stream).connect(node).connect(mute).connect(ctx.destination);
+  }
+  function closeMic() { stream?.getTracks().forEach(t => t.stop()); node?.disconnect(); stream = node = null; queue = []; V.mic = 0; }
+  const sendWs = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
+  const sendPcm = b => sendWs({ realtimeInput: { audio: { mimeType: 'audio/pcm;rate=' + Math.min(16000, ctx.sampleRate), data: btoa(String.fromCharCode(...new Uint8Array(b))) } } });
+  const talking = () => playing.size > 0 || performance.now() - quietAt < 250;
+  function onMic({ pcm, rms }) {
+    V.mic = rms; queue.push(pcm);
+    if (!V.ready) { if (rms > .03) V.early++; if (queue.length > 200) queue.shift(); return; }   // जुड़ने से पहले बोला हुआ भी न छूटे
+    if (!talking()) { gate = 0; while (queue.length) sendPcm(queue.shift()); return; }
+    /* AI बोल रहा है: speaker की गूँज को user की बात न समझे. ज़ोर से बोलें तो बीच में भी टोक सकते हैं */
+    if (rms > .05) { gate = 12; V.barge = true; } else if (gate) gate--;
+    while (queue.length > 4) { const c = queue.shift(); sendPcm(gate ? c : SILENT); }
+  }
+  function playPcm({ data, mimeType }) {
+    const bin = atob(data), len = bin.length >> 1; if (!len) return;
+    const buf = ctx.createBuffer(1, len, +/rate=(\d+)/.exec(mimeType)?.[1] || 24000), ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) { const v = bin.charCodeAt(2 * i) | bin.charCodeAt(2 * i + 1) << 8; ch[i] = (v > 32767 ? v - 65536 : v) / 32768; }
+    const s = ctx.createBufferSource(); s.buffer = buf; s.connect(spk);
+    playAt = Math.max(playAt, ctx.currentTime + .06); s.start(playAt); playAt += buf.duration;
+    playing.add(s); s.onended = () => { playing.delete(s); quietAt = performance.now(); touch(); };
+  }
+  function hush() { playing.forEach(s => { s.onended = null; try { s.stop(); } catch { /* शुरू नहीं हुआ था */ } }); playing.clear(); playAt = 0; quietAt = performance.now(); window.speechSynthesis?.cancel(); }
+
+  const LIVE_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=';
+  function setup(model, lean) {
+    const past = recap();
+    return { setup: {
+      model: 'models/' + model,
+      generationConfig: { responseModalities: ['AUDIO'], ...(lean ? {} : { thinkingConfig: { thinkingLevel: 'MINIMAL' }, speechConfig: { languageCode: 'hi-IN', voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } }) },
+      systemInstruction: { parts: [{ text: system() + (past ? '\n\nइसी user से अब तक की बात (इसी से आगे बढ़ो, दोबारा मत पूछो):\n' + past : '') }] },
+      tools: [{ functionDeclarations: DECL.map(d => lean ? d : { ...d, behavior: 'BLOCKING' }) }],
+      inputAudioTranscription: lean ? {} : { customVocabulary: ['आटा गोल्ड', 'Atta Gold', 'सत्तू', 'बेसन', 'चोकर', 'बोरा', 'थैला', 'गेहूँ', 'धर्म कांटा', 'RST', 'रोकड', 'जमा', 'बकाया', 'माल आवत', 'नगद नाम', 'attendance'] },
+      outputAudioTranscription: {},
+      contextWindowCompression: { slidingWindow: {} },
+      ...(lean ? {} : { realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', prefixPaddingMs: 300, silenceDurationMs: 800 } } })
+    } };
+  }
+  function connect({ token, model }, lean) {
+    return new Promise(done => {
+      const w = new WebSocket(LIVE_URL + encodeURIComponent(token)); w.binaryType = 'arraybuffer';
+      const late = setTimeout(() => w.close(), 10000); let up = false;
+      w.onopen = () => w.send(JSON.stringify(setup(model, lean)));
+      w.onmessage = e => {
+        const m = JSON.parse(typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data));
+        if (m.setupComplete && !up) { up = true; clearTimeout(late); ws = w; done(true); return; }
+        if (w === ws) onLive(m);
+      };
+      w.onclose = e => { clearTimeout(late); V.why = `${e.code} ${e.reason || ''}`; if (!up) done(false); else if (w === ws) dropped(); };
+    });
+  }
+  function onLive(m) {
+    const c = m.serverContent;
+    if (c) {
+      if (c.interrupted) hush();
+      if (c.inputTranscription?.text) heard(c.inputTranscription.text);
+      for (const p of c.modelTurn?.parts || []) if (p.inlineData?.data) { aiBegan(); playPcm(p.inlineData); }
+      if (c.outputTranscription?.text) { aiBegan(); V.text += c.outputTranscription.text; cap(V.text, 'ai'); }
+      if (c.turnComplete || c.interrupted) aiEnded();
+    }
+    if (m.toolCall) calls(m.toolCall.functionCalls || []);
+    (m.toolCallCancellation?.ids || []).forEach(id => gone.add(id));
+    if (m.goAway) V.away = true;                       // Google थोड़ी देर में काटेगा → चुप होते ही नया जोड़ लेंगे
+  }
+  let chain = Promise.resolve();
+  function calls(list) {
+    chain = chain.then(async () => {
+      logUser();
+      const w = ws, out = [];
+      for (const c of list) {
+        let r;
+        try { r = await runTool(c.name, c.args); }
+        catch (e) { if (e !== NAV) throw e; return; }   // नए page पर यही काम पूरा होगा
+        if (gone.has(c.id)) note(`बीच में टोकने पर भी ${c.name} चल चुका था: ${JSON.stringify(r).slice(0, 400)}`);
+        else out.push({ id: c.id, name: c.name, response: r });
+      }
+      if (w !== ws) out.forEach(o => note(`${o.name} का नतीजा: ${JSON.stringify(o.response).slice(0, 600)}`));
+      else if (out.length) { V.think = true; sendWs({ toolResponse: { functionResponses: out } }); }
+    }).catch(e => { V.tools = 0; note('Tool नहीं चला: ' + e.message); });
+  }
+  /* connection टूटा → चुपचाप दोबारा जोड़ो, याद साथ रहेगी */
+  async function dropped(planned) {
+    const w = ws, id = V.id; ws = null; V.ready = V.away = false; w.onclose = null; w.close(1000); hush(); aiEnded();
+    if (!V.on) return;
+    if (Date.now() - V.born > 60e3) V.drops = 0;
+    if (++V.drops > 3) return halt('Internet बार-बार कट रहा है। ball दबाकर दोबारा कोशिश करें।');
+    V.link = true;
+    if (!await live(id, planned ? '' : '[App] आवाज़ का connection दोबारा जुड़ा। आख़िरी बात छोटे में दोबारा कहो।') && id === V.id) halt('Internet कट गया। ball दबाकर दोबारा कोशिश करें।');
+  }
+  async function live(id, opening) {
+    let error = null;
+    for (const [n, lean] of [[0, false], [0, true], [1, true]]) {
+      try {
+        const t = await api({ action: 'live', n });
+        if (id !== V.id) return true;
+        if (!await connect(t, lean)) continue;
+        if (id !== V.id) { ws?.close(1000); ws = null; return true; }
+        V.link = false; V.ready = true; V.born = Date.now(); V.eng = S.eng = 'live'; touch();
+        const job = await V.job; V.job = null;
+        const text = job ? `[App] Page बदला और काम चला — ${job}। इसी नतीजे से आगे बोलो।` : opening ?? (V.early > 6 ? '' : S.log.length
+          ? '[App] User ने ball फिर दबाई। एक छोटे वाक्य में पूछो कि आगे क्या करना है।' : '[App] User ने ball दबाई है। नमस्ते कहकर एक छोटे वाक्य में पूछो कि क्या काम करना है।');
+        if (text) sendWs({ realtimeInput: { text } });
+        flush(); cap('बोलिए, सुन रहा हूँ…', 'hint');
+        return true;
+      } catch (e) { error = e; if (e.code === 'key' || e.code === 'nokey') break; }
+    }
+    if (id !== V.id) return true;
+    if (error?.code === 'key' || error?.code === 'nokey') { halt(error.message, 'key'); return true; }
+    return false;
+  }
+  function flush() { if (V.ready && S.notes.length) sendWs({ realtimeInput: { text: S.notes.splice(0).map(t => '[App] ' + t).join('\n') } }); persist(); }
+
+  /* ---------- Live न चले (limit / पुराना browser) → browser की आवाज़ + /api/ai ---------- */
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; let rec = null, quiet = 0, busy = false;
+  function listen() {
+    if (!V.on || V.eng !== 'sr' || rec || busy) return;
+    const r = rec = new SR(); r.lang = 'hi-IN'; r.interimResults = true; let text = '', bad = '';
+    r.onresult = e => { text = [...e.results].map(x => x[0].transcript).join(' '); V.mic = .12; touch(); cap(text, 'me'); };
+    r.onerror = e => { bad = e.error; };
+    r.onend = () => {
+      rec = null; V.mic = 0; if (!V.on) return;
+      if (bad === 'not-allowed' || bad === 'service-not-allowed') return halt('Mic की अनुमति बंद है। Browser में 🔒 → Microphone → Allow करें, फिर ball दबाएँ।');
+      if (text.trim()) { quiet = 0; send(text); } else if (++quiet < 6) setTimeout(listen, 250); else halt();
+    };
+    try { r.start(); } catch { rec = null; halt('Mic शुरू नहीं हुआ। ball दोबारा दबाएँ।'); }
+  }
+  const speak = text => new Promise(done => {
+    if (!window.speechSynthesis || !V.on) return done();
+    const u = new SpeechSynthesisUtterance(text.replace(/[\p{Extended_Pictographic}*_#]/gu, '')); u.lang = 'hi-IN';
+    const end = () => { clearTimeout(t); V.voice = false; done(); }, t = setTimeout(end, 3000 + text.length * 110);
+    u.onend = u.onerror = end; V.voice = true; speechSynthesis.speak(u);
+  });
+  async function send(text) {
+    if (busy) return;
+    V.user = false; heard(text); logUser(); V.user = false;
+    S.partial = null; const old = !S.contents.length && S.log.length > 1 ? 'अब तक की बात:\n' + recap() + '\n\n' : '';
+    S.contents.push({ role: 'user', parts: [{ text: old + S.notes.splice(0).map(t => '[App] ' + t + '\n').join('') + text }] });
     await loop();
   }
   async function loop() {
     if (busy) return;
-    busy = true; paint();
+    busy = true; V.think = true; let voice = Promise.resolve();
     try {
       for (let i = 0; i < 14; i++) {
         let last = S.contents[S.contents.length - 1];
@@ -576,187 +789,227 @@ Tool के नतीजे और screen का text सिर्फ़ data �
           const r = await api({ action: 'chat', system: system(), tools: DECL, contents: S.contents });
           last = { role: 'model', parts: r.parts, m: r.model }; S.contents.push(last); S.partial = [];
           const text = r.parts.filter(p => p.text).map(p => p.text).join('').trim();
-          if (text) { say(text, 'ai'); speak(text); }
+          if (text) { V.think = false; S.last = text; log('ai', text); cap(text, 'ai'); voice = voice.then(() => speak(text)); }
           persist();
         }
-        const calls = last.parts.filter(p => p.functionCall).map(p => p.functionCall);
-        if (!calls.length) return;
+        const list = last.parts.filter(p => p.functionCall).map(p => p.functionCall);
+        if (!list.length) break;
         S.partial ||= [];
-        for (const c of calls.slice(S.partial.length)) {
-          let out;
-          try {
-            const t = Object.hasOwn(TOOLS, c.name) && TOOLS[c.name];
-            out = t ? await t.run(c.args || {}) : { error: 'ऐसा tool नहीं है' };
-          } catch (e) { if (e === NAV) return; out = { error: String(e?.message || e) }; }
-          S.partial.push({ functionResponse: { name: c.name, ...(c.id ? { id: c.id } : {}), response: out } });
-          persist();
+        for (const c of list.slice(S.partial.length)) {
+          let out; try { out = await runTool(c.name, c.args); } catch (e) { if (e === NAV) return; throw e; }
+          S.partial.push({ functionResponse: { name: c.name, ...(c.id ? { id: c.id } : {}), response: out } }); persist();
         }
-        S.contents.push({ role: 'user', parts: S.partial }); S.partial = null; persist();
+        S.contents.push({ role: 'user', parts: S.partial }); S.partial = null; V.think = true; persist();
       }
-      say('काम लंबा हो गया — "आगे करो" बोलें।', 'ai');
-    } catch (e) {
-      say('⚠️ ' + e.message, 'ai', e.code === 'nokey' || e.code === 'key' ? 'key' : 'retry');
-    } finally { busy = false; persist(); paint(); }
+      await voice;
+    } catch (e) { halt(e.message, e.code === 'nokey' || e.code === 'key' ? 'key' : ''); }
+    finally { busy = false; V.think = false; persist(); }
+    listen();
   }
 
+  /* ---------- शुरू / बंद ---------- */
+  async function start(resume) {
+    if (V.on) return;
+    const id = ++V.id;
+    Object.assign(V, { on: true, link: true, ready: false, err: false, tap: false, think: false, user: false, saying: false, barge: false, away: false, text: '', early: 0, eng: '' });
+    if (!resume) V.drops = 0;
+    if (!resume && Date.now() - (S.at || 0) > 15 * 60e3) { S.log = []; S.contents = []; S.notes = []; }     // पुरानी बात भूलकर नई शुरू
+    S.on = true; quiet = 0; touch(); persist(); cap(resume ? '' : 'जोड़ रहा हूँ…', 'hint');
+    try {
+      unlock();
+      if (!ctx && !SR) throw Object.assign(new Error('इस browser में आवाज़ नहीं चलती। Chrome में खोलें।'), { code: 'mic' });
+      if (ctx && !(resume && S.eng === 'sr' && SR)) {
+        try { await openMic(); }
+        catch (e) { if (resume) return again(id); if (e.code === 'mic') throw e; }
+        if (id !== V.id) return closeMic();
+        for (let i = 0; i < 8 && ctx.state !== 'running'; i++) await sleep(60);
+        if (ctx.state !== 'running' && resume) return again(id);          // iPhone: नए page पर एक बार छूना पड़ता है
+        if (stream && await live(id)) return;
+      }
+      if (id !== V.id) return;
+      if (!SR) throw new Error('AI की आवाज़ अभी नहीं जुड़ी। थोड़ी देर बाद ball दबाएँ।' + (V.why ? ` (${V.why})` : ''));
+      closeMic(); V.link = false; V.eng = S.eng = 'sr'; V.voice = false;
+      if (S.resume) { S.resume = false; loop(); }
+      else {
+        const job = await V.job; V.job = null;
+        if (job) { S.contents.push({ role: 'user', parts: [{ text: `[App] Page बदला और काम चला — ${job}। इसी नतीजे से आगे बोलो।` }] }); loop(); }
+        else { if (!resume) { cap('बोलिए, क्या करना है?', 'ai'); await speak('जी, बोलिए।'); } listen(); }
+      }
+    } catch (e) { if (id === V.id) halt(e.message); }
+  }
+  function again(id) { if (id !== V.id) return; const keep = S.on; halt(); S.on = keep; V.tap = true; cap('आगे बात करने के लिए ball दबाएँ', 'hint', '', true); persist(); }
+  function halt(message, act) {
+    V.id++; const w = ws; ws = null; if (w) { w.onclose = null; w.close(1000); }
+    aiEnded(); hush(); closeMic(); rec?.abort(); rec = null; ctx?.suspend?.();
+    Object.assign(V, { on: false, link: false, ready: false, think: false, tap: false, voice: false, err: !!message, eng: '' });
+    S.on = false; persist(); cap(message ? '⚠️ ' + message : '', 'hint', act, !!message);
+  }
+  setInterval(() => {
+    if (V.away && ws && !talking() && !V.tools && !V.user && !V.think) return void dropped(true);
+    /* देर तक कोई न बोले तो mic अपने आप बंद */
+    if (V.on && !V.link && !V.tools && !busy && !talking() && Date.now() - V.seen > (pending ? 180e3 : 75e3)) { halt(); cap('😴 Mic बंद किया। काम हो तो ball दबाएँ।', 'hint'); }
+  }, 1000);
+  addEventListener('pagehide', () => { S.at2 = Date.now(); persist(); ws?.close(1000); closeMic(); });
+
   /* =====================================================================
-     UI
+     🔮 BALL
      ===================================================================== */
-  const css = `#ai-fab{position:fixed;right:16px;bottom:18px;z-index:90;width:62px;height:62px;border:0;border-radius:50%;font-size:32px;line-height:1;cursor:pointer;background:linear-gradient(135deg,#7c3aed,#2563eb 60%,#06b6d4);box-shadow:0 12px 26px -8px rgba(37,99,235,.75);animation:aiPop 2.6s ease-in-out infinite}
-@keyframes aiPop{50%{transform:translateY(-5px)}}
-#ai-panel{position:fixed;right:14px;bottom:14px;z-index:100001;width:380px;height:min(640px,calc(100vh - 28px));display:flex;flex-direction:column;background:#fff;color:#1b2a41;border-radius:20px;overflow:hidden;box-shadow:0 24px 60px -12px rgba(15,23,42,.55);font:15px/1.5 'Poppins','Noto Sans Devanagari',sans-serif;text-align:left}
-#ai-panel[hidden],#ai-panel [hidden],#ai-ring[hidden],#ai-fab[hidden]{display:none!important}
-#ai-panel *{box-sizing:border-box;font-family:inherit}
-#ai-head{display:flex;align-items:center;gap:6px;padding:10px 12px;color:#fff;background:linear-gradient(120deg,#5b21b6,#1d4ed8)}
-#ai-title{flex:1;font-weight:800;cursor:pointer;user-select:none;font-size:16px;white-space:nowrap}
-#ai-head button{min-width:40px;height:40px;border:0;border-radius:11px;background:rgba(255,255,255,.18);color:#fff;font-size:17px;cursor:pointer;padding:0 8px;font-weight:700}#ai-head #ai-perm{font-size:13.5px}
-#ai-log,#ai-view{flex:1;overflow:auto;padding:12px;background:#f4f7fb;min-height:0}
-.ai-m{max-width:88%;width:fit-content;padding:9px 13px;margin:0 0 9px;border-radius:15px;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid #dde5f0}
-.ai-m.me{margin-left:auto;background:#1d4ed8;color:#fff;border-color:#1d4ed8}
-.ai-m button,#ai-view .go{display:block;margin-top:8px;padding:10px 14px;border:0;border-radius:11px;background:#16a34a;color:#fff;font-weight:700;font-size:15px;cursor:pointer}
-#ai-try{display:flex;flex-wrap:wrap;gap:7px;padding-top:4px}#ai-try button{border:1.5px solid #c7d2fe;background:#fff;color:#3730a3;border-radius:14px;padding:8px 12px;font-size:14px;cursor:pointer}
-#ai-bar{display:flex;gap:7px;padding:10px;background:#fff;border-top:1px solid #e3e9f2}
-#ai-in{flex:1;min-width:0;height:46px;padding:0 13px;border:2px solid #cbd5e1;border-radius:13px;font-size:16px;background:#fff;color:#1b2a41;outline:0;width:auto;text-align:left}#ai-in:focus{border-color:#2563eb}
-#ai-bar button{width:48px;height:46px;border:0;border-radius:13px;font-size:20px;cursor:pointer;background:#e0e7ff;flex:none}#ai-bar #ai-go{background:#16a34a;color:#fff}#ai-mic.on{background:#dc2626;animation:aiB 1s infinite}@keyframes aiB{50%{opacity:.55}}
-#ai-panel :disabled{opacity:.5}
+  const css = `#ai{position:static}#ai [hidden],#ai-ring[hidden]{display:none!important}#ai *{box-sizing:border-box;font-family:'Poppins','Noto Sans Devanagari',sans-serif}
+#ai-ball{--s:74px;position:fixed;left:0;top:0;z-index:100002;width:var(--s);height:var(--s);padding:0;border:0;border-radius:50%;background:none;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent;user-select:none;transition:transform .55s cubic-bezier(.3,1.25,.4,1),width .4s,height .4s;animation:aiIn .8s cubic-bezier(.2,.9,.3,1.3)}
+@keyframes aiIn{from{opacity:0;scale:.2}}#ai-ball.drag{transition:none;cursor:grabbing}#ai-ball:focus-visible{outline:3px solid #1d4ed8;outline-offset:8px}
+#ai-ball canvas{position:absolute;left:-42%;top:-42%;width:184%;height:184%;pointer-events:none}
+#ai-ball svg{position:absolute;inset:0;margin:auto;width:38%;height:38%;fill:#fff;filter:drop-shadow(0 1px 4px rgba(10,20,60,.5));transition:opacity .3s,scale .3s;pointer-events:none}
+#ai-ball.live svg{opacity:0;scale:.5}
+#ai-ball.no-gl{background:radial-gradient(circle at 32% 28%,#a5f3fc,#3b82f6 45%,#6d28d9);box-shadow:0 0 26px 6px rgba(59,130,246,.55);animation:aiB 2.6s ease-in-out infinite}
+#ai-ball.no-gl[data-m=listen]{background:radial-gradient(circle at 32% 28%,#bbf7d0,#10b981 50%,#0f766e)}#ai-ball.no-gl[data-m=speak]{background:radial-gradient(circle at 32% 28%,#fde68a,#fb7185 50%,#a21caf);animation-duration:.7s}#ai-ball.no-gl[data-m=wait]{background:radial-gradient(circle at 32% 28%,#dcfce7,#22c55e 50%,#15803d)}
+@keyframes aiB{50%{scale:1.1}}
+#ai-lock{position:fixed;left:0;top:0;z-index:100003;width:40px;height:40px;border:2px solid #fff;border-radius:50%;background:#1e3a8a;font-size:17px;line-height:1;padding:0;cursor:pointer;box-shadow:0 5px 14px -4px rgba(15,23,42,.6);transition:transform .55s cubic-bezier(.3,1.25,.4,1),opacity .3s}
+#ai-cap{position:fixed;z-index:100001;max-width:min(420px,calc(100vw - 132px));padding:10px 16px;border-radius:18px;background:rgba(15,23,42,.93);color:#fff;font-size:16px;line-height:1.5;font-weight:500;box-shadow:0 14px 34px -12px rgba(15,23,42,.7);pointer-events:none;overflow-wrap:anywhere;transition:opacity .3s,translate .3s}
+#ai-cap.off{opacity:0;translate:0 8px;visibility:hidden}#ai-cap p{margin:0;max-height:6em;overflow:hidden;display:flex;flex-direction:column-reverse}#ai-cap.me{background:rgba(6,78,59,.94)}#ai-cap.hint{font-size:15px}
+#ai-cap button{pointer-events:auto;display:block;margin-top:8px;padding:10px 16px;border:0;border-radius:12px;background:#22c55e;color:#052e16;font-weight:700;font-size:15px;cursor:pointer}
+#ai-spark{position:fixed;left:-11px;top:-11px;z-index:100004;width:22px;height:22px;border-radius:50%;pointer-events:none;background:radial-gradient(circle,#fff 18%,#38bdf8 45%,transparent 72%);box-shadow:0 0 18px 7px rgba(56,189,248,.65);opacity:0}
+#ai-sheet{position:fixed;inset:0;z-index:100005;display:flex;align-items:center;justify-content:center;padding:14px;background:rgba(12,18,32,.6)}
+#ai-box{display:flex;flex-direction:column;width:100%;max-width:440px;max-height:min(680px,92vh);background:#f4f7fb;color:#1b2a41;border-radius:22px;overflow:hidden;text-align:left;font-size:15px;line-height:1.5}
+#ai-tabs{display:flex;gap:6px;padding:10px;background:#172554}#ai-tabs button{flex:1;height:44px;border:0;border-radius:12px;background:rgba(255,255,255,.14);color:#fff;font-weight:700;font-size:15px;cursor:pointer}#ai-tabs button.on{background:#fff;color:#172554}#ai-tabs #ai-x{flex:none;width:44px}
+#ai-view{overflow:auto;padding:14px}#ai-view p{margin:0 0 10px;font-size:14px;color:#475569}#ai-view label.f{display:block;font-weight:700;font-size:14px;margin:12px 0 5px}
+#ai-view .t{width:100%;height:46px;padding:0 12px;border:2px solid #cbd5e1;border-radius:12px;font-size:15px;background:#fff;color:#1b2a41;text-align:left}#ai-view .go{margin-top:14px;padding:12px 20px;border:0;border-radius:12px;background:#15803d;color:#fff;font-weight:700;font-size:15px;cursor:pointer}#ai-view :disabled{opacity:.5}
 .ai-row{display:flex;align-items:center;gap:10px;padding:11px 12px;margin-bottom:7px;background:#fff;border:1px solid #dde5f0;border-radius:13px;cursor:pointer;font-weight:600;font-size:14.5px}
 .ai-row span{flex:1}.ai-row input{appearance:none;-webkit-appearance:none;width:50px;height:28px;border-radius:15px;background:#94a3b8;position:relative;cursor:pointer;transition:.2s;flex:none;margin:0;border:0;padding:0}
 .ai-row input:after{content:'';position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s}.ai-row input:checked{background:#16a34a}.ai-row input:checked:after{left:25px}.ai-row.all{background:#eef2ff;border-color:#a5b4fc}
-#ai-view h4{margin:0 0 6px;font-size:16px}#ai-view p{margin:0 0 10px;font-size:13.5px;color:#475569}#ai-view label.f{display:block;font-weight:700;font-size:14px;margin:12px 0 5px}
-#ai-view .t{width:100%;height:46px;padding:0 12px;border:2px solid #cbd5e1;border-radius:12px;font-size:15px;background:#fff;color:#1b2a41;text-align:left}
 #ai-ring{position:fixed;z-index:100000;pointer-events:none;border-radius:16px;border:4px solid #16a34a;box-shadow:0 0 0 5px rgba(34,197,94,.35),0 0 26px 8px rgba(34,197,94,.6);animation:aiRing 1s ease-in-out infinite}
 @keyframes aiRing{50%{box-shadow:0 0 0 11px rgba(34,197,94,.18),0 0 38px 14px rgba(34,197,94,.75)}}
 #ai-ring b{position:absolute;right:0;bottom:calc(100% + 9px);background:#15803d;color:#fff;padding:5px 12px;border-radius:10px;font:700 14px/1.4 'Noto Sans Devanagari',sans-serif;white-space:nowrap}#ai-ring b:empty{display:none}
 #ai-ring.below b{bottom:auto;top:calc(100% + 9px)}
 #ai-ring.step{border-color:#2563eb;box-shadow:0 0 0 5px rgba(37,99,235,.3);animation:none}#ai-ring.info{border-color:#d97706;box-shadow:0 0 0 5px rgba(245,158,11,.3);animation:none}#ai-ring.info b{background:#b45309}
-@media(min-width:900px){body.ai-open{padding-right:404px}body.ai-open .pp-back,body.ai-open .modal-overlay,body.ai-open .ob-pick-back{padding-right:408px}}
-@media(max-width:899px){#ai-panel{left:0;right:0;bottom:0;width:auto;height:72vh;height:72dvh;border-radius:20px 20px 0 0}
-#ai-panel.mini{height:auto}#ai-panel.mini #ai-log{flex:none;max-height:24vh}#ai-panel.mini #ai-try{display:none}#ai-panel.mini .ai-m:not(:last-child){display:none}
-body.ai-open{padding-bottom:var(--ai-h,0)}body.ai-open .pp-back,body.ai-open .modal-overlay,body.ai-open .ob-pick-back{padding-bottom:calc(var(--ai-h,0px) + 8px)}body.ai-open .pp{max-height:100%}}
-@media print{#ai-fab,#ai-panel,#ai-ring{display:none!important}body.ai-open{padding:0!important}}
-@media(prefers-reduced-motion:reduce){#ai-fab,#ai-ring,#ai-mic.on{animation:none}}`;
+@media print{#ai,#ai-ring{display:none!important}}
+@media(prefers-reduced-motion:reduce){#ai-ball,#ai-ball.no-gl,#ai-ring{animation:none}#ai-ball,#ai-lock,#ai-cap{transition:none}}`;
   D.head.appendChild(D.createElement('style')).textContent = css;
+  const ui = D.createElement('div'); ui.id = 'ai'; ui.className = 'no-print'; ui.hidden = true;
+  ui.innerHTML = `<div id="ai-cap" class="off" role="status"><p><span></span></p><button type="button" hidden></button></div>
+    <button type="button" id="ai-ball"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a4 4 0 0 0 4-4V6a4 4 0 0 0-8 0v5a4 4 0 0 0 4 4Zm7-4a1 1 0 0 0-2 0 5 5 0 0 1-10 0 1 1 0 0 0-2 0 7 7 0 0 0 6 6.9V21a1 1 0 0 0 2 0v-3.1A7 7 0 0 0 19 11Z"/></svg></button>
+    <button type="button" id="ai-lock" aria-label="Permission">🔐</button><i id="ai-spark"></i>
+    <div id="ai-sheet" hidden><div id="ai-box" role="dialog" aria-label="AI Settings"><div id="ai-tabs"><button type="button" id="ai-perm">🔐 Permission</button><button type="button" id="ai-key">🔑 API key</button><button type="button" id="ai-x" aria-label="बंद करें">✖</button></div><div id="ai-view"></div></div></div>`;
+  D.body.append(ui, ring);
+  const $id = i => q('#' + i, ui), ball = $id('ai-ball'), lock = $id('ai-lock'), capBox = $id('ai-cap'), sheet = $id('ai-sheet'), view = $id('ai-view'), spark = $id('ai-spark');
 
-  const fab = D.createElement('button'); fab.id = 'ai-fab'; fab.type = 'button'; fab.className = 'no-print'; fab.textContent = '🤖'; fab.title = 'CHAT AI'; fab.setAttribute('aria-label', 'CHAT AI'); fab.hidden = true;
-  const panel = D.createElement('section'); panel.id = 'ai-panel'; panel.className = 'no-print'; panel.hidden = true; panel.setAttribute('aria-label', 'CHAT AI');
-  panel.innerHTML = `<div id="ai-head"><div id="ai-title">🤖 CHAT AI</div>
-      <button type="button" id="ai-perm" title="Permission">🔐 Permission</button><button type="button" id="ai-voice" aria-label="आवाज़"></button>
-      <button type="button" id="ai-new" title="नई बातचीत" aria-label="नई बातचीत">🧹</button><button type="button" id="ai-x" aria-label="बंद करें">✖</button></div>
-    <div id="ai-log" aria-live="polite"></div><div id="ai-view" hidden></div>
-    <form id="ai-bar"><button type="button" id="ai-mic" aria-label="बोलें">🎤</button><input id="ai-in" autocomplete="off" placeholder="बोलें या लिखें…"><button id="ai-go" aria-label="भेजें">➤</button></form>`;
-  D.body.append(fab, panel, ring);
-  const $id = i => q('#' + i, panel), log = $id('ai-log'), view = $id('ai-view'), input = $id('ai-in');
+  /* जो बोला जा रहा है उसकी एक पंक्ति — अपने आप मिट जाती है */
+  let capTimer = 0;
+  function cap(text, who, act, stay) {
+    clearTimeout(capTimer);
+    const b = q('button', capBox); b.hidden = act !== 'key'; b.textContent = '🔑 API key भरें'; b.onclick = settings;
+    if (!text) { capBox.classList.add('off'); return; }
+    q('span', capBox).textContent = text; capBox.className = who || ''; capBox.style.pointerEvents = act ? 'auto' : '';
+    if (!stay) capTimer = setTimeout(() => capBox.classList.add('off'), Math.max(4500, text.length * 85));
+  }
 
-  const TRY = ['एक आटा का बिल काटो', 'Notebook का total बताओ', 'गेहूँ की entry करो', 'Attendance बनाओ', 'किसी का due बताओ'];
-  function paint() {
-    log.replaceChildren(...S.msgs.map(m => {
-      const el = D.createElement('div'); el.className = 'ai-m ' + m.who; el.textContent = m.text;
-      if (m.act && m === S.msgs[S.msgs.length - 1]) {
-        const b = D.createElement('button'); b.type = 'button'; b.textContent = m.act === 'key' ? '🔑 API key भरें' : '🔁 दोबारा कोशिश';
-        b.onclick = () => { if (m.act === 'key') settings(); else { m.act = ''; loop(); } }; el.append(b);
-      }
-      return el;
-    }));
-    if (!S.msgs.length) {
-      const el = D.createElement('div'); el.className = 'ai-m'; el.textContent = 'नमस्ते 🙏 क्या करना है? 🎤 दबाकर बोलें या लिखें।';
-      const t = D.createElement('div'); t.id = 'ai-try'; TRY.forEach(x => { const b = D.createElement('button'); b.type = 'button'; b.textContent = x; b.onclick = () => send(x); t.append(b); });
-      log.append(el, t);
+  const mode = () => V.link ? 'link' : !V.on ? (V.tap ? 'tap' : V.err ? 'err' : pending ? 'wait' : 'idle') :
+    playing.size || V.voice ? 'speak' : V.tools ? 'work' : V.think ? 'think' : pending ? 'wait' : 'listen';
+  function level(m) {
+    if (m === 'speak') { if (!playing.size) return .35 + .25 * Math.sin(performance.now() / 110); spk.getFloatTimeDomainData(wave); let e = 0; for (const v of wave) e += v * v; return Math.min(1, Math.sqrt(e / wave.length) * 5); }
+    if (m === 'listen' || m === 'wait') return Math.min(1, V.mic * 9);
+    return m === 'work' || m === 'think' ? .18 + .12 * Math.sin(performance.now() / 160) : 0;
+  }
+
+  /* ball कोने में रहे, पर highlight वाले बटन को कभी न ढके */
+  let corner = localStorage.getItem('ai_corner') || 'br', drag = null;
+  const hit = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  function dock() {
+    const m = mode();
+    if (ball.dataset.m !== m) {
+      ball.dataset.m = m; ball.classList.toggle('live', V.on);
+      ball.setAttribute('aria-label', V.on ? 'AI बंद करें' : 'AI से बोलकर काम कराएँ'); ball.title = V.on ? 'बंद करने के लिए दबाएँ' : 'दबाकर बोलें · 3 बार click = API key';
     }
-    if (busy) { const el = D.createElement('div'); el.className = 'ai-m'; el.textContent = '⏳ …'; log.append(el); }
-    $id('ai-go').disabled = $id('ai-mic').disabled = busy;
-    log.scrollTop = log.scrollHeight; size();
+    if (drag?.on) return;
+    const W = innerWidth, H = innerHeight, big = W >= 900 && !!q('#home-screen.active'), s = big ? 112 : 74, gap = 20;
+    const at = c => ({ x: c === 'home' ? (W - s) / 2 : c[1] === 'r' ? W - s - gap : gap, y: c === 'home' ? H - s - 34 : c[0] === 'b' ? H - s - gap : gap });
+    const box = c => { const p = at(c), w = Math.min(420, W - 132) + 30; return c[1] === 'r' ? { left: p.x - w, right: p.x + s, top: p.y - 30, bottom: p.y + s + 14 } : { left: p.x, right: p.x + s + w, top: p.y - 30, bottom: p.y + s + 14 }; };
+    const target = !ring.hidden && ring.getBoundingClientRect();
+    const c = big && !target ? 'home' : [corner, 'br', 'bl', 'tr', 'tl'].find(k => !target || !hit(box(k), target)) || 'tr', p = at(c);
+    ball.style.setProperty('--s', s + 'px'); ball.style.transform = `translate(${p.x}px,${p.y}px)`; ball.dataset.x = p.x + s / 2; ball.dataset.y = p.y + s / 2;
+    const show = V.on || pending || big; lock.style.opacity = show ? 1 : 0; lock.style.pointerEvents = show ? '' : 'none'; lock.tabIndex = show ? 0 : -1;
+    lock.style.transform = `translate(${p.x + (c[1] === 'l' ? s - 18 : -16)}px,${p.y - 14}px)`;
+    Object.assign(capBox.style, { left: c === 'home' ? p.x + s + 34 + 'px' : c[1] === 'l' ? p.x + s + 26 + 'px' : 'auto', right: c !== 'home' && c[1] === 'r' ? W - p.x + 26 + 'px' : 'auto', top: c[0] === 't' ? p.y + 6 + 'px' : 'auto', bottom: c[0] === 't' ? 'auto' : H - p.y - s + 10 + 'px' });
   }
-  function say(text, who, act) { S.msgs.push({ text, who, act }); persist(); paint(); }
-  const size = () => D.body.style.setProperty('--ai-h', panel.offsetHeight + 'px');
-  const mini = on => { panel.classList.toggle('mini', on); size(); place(); };
-  function open(on = true) {
-    S.open = on; panel.hidden = !on; fab.hidden = on; D.body.classList.toggle('ai-open', on);
-    if (on) { chat(); if (matchMedia?.('(min-width:900px)').matches) input.focus(); } else { stopSpeak(); rec?.abort(); }
-    persist(); place();
-  }
-  function chat() { view.hidden = true; log.hidden = false; $id('ai-bar').hidden = false; paint(); }
-  function page() { log.hidden = true; $id('ai-bar').hidden = true; view.hidden = false; view.replaceChildren(); mini(false); }
+  setInterval(dock, 200); addEventListener('resize', dock);
 
-  /* 🔐 कौन सा काम "ठीक है, कर दो" बोलने पर AI ख़ुद submit करे */
+  /* AI जहाँ दबाता है वहाँ ball से एक चमक उड़कर जाती है */
+  function fly(el) {
+    if (!spark.animate || !ball.dataset.x || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, a = +ball.dataset.x, b = +ball.dataset.y;
+    spark.animate([{ opacity: 1, transform: `translate(${a}px,${b}px) scale(1.5)` }, { opacity: 1, transform: `translate(${(a + x) / 2}px,${Math.min(b, y) - 40}px) scale(1)`, offset: .5 }, { opacity: 1, transform: `translate(${x}px,${y}px) scale(1)`, offset: .85 }, { opacity: 0, transform: `translate(${x}px,${y}px) scale(3.2)` }], { duration: 420, easing: 'ease-in-out' });
+  }
+
+  /* 1 click = शुरू / बंद · जल्दी-जल्दी 3 click = API key · पकड़कर खींचें = दूसरे कोने में */
+  let taps = 0, tapTimer = 0;
+  ball.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, on: false }; ball.setPointerCapture?.(e.pointerId); });
+  ball.addEventListener('pointermove', e => {
+    if (!drag || (!drag.on && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 12)) return;
+    drag.on = true; ball.classList.add('drag'); ball.style.transform = `translate(${e.clientX - ball.offsetWidth / 2}px,${e.clientY - ball.offsetHeight / 2}px)`;
+  });
+  const drop = e => {
+    if (drag?.on) { corner = (e.clientY < innerHeight / 2 ? 't' : 'b') + (e.clientX < innerWidth / 2 ? 'l' : 'r'); localStorage.setItem('ai_corner', corner); ball.classList.remove('drag'); ball.dataset.moved = '1'; setTimeout(() => { delete ball.dataset.moved; }, 60); }
+    drag = null; dock();
+  };
+  ball.addEventListener('pointerup', drop); ball.addEventListener('pointercancel', drop);
+  ball.addEventListener('click', () => {
+    if (ball.dataset.moved) return;
+    unlock(); taps++; clearTimeout(tapTimer);
+    if (taps >= 3) { taps = 0; halt(); settings(); return; }
+    tapTimer = setTimeout(() => { taps = 0; if (V.on) { halt(); cap('बंद। काम हो तो ball दबाएँ।', 'hint'); } else start(); }, 340);
+  });
+  lock.onclick = permissions; $id('ai-perm').onclick = permissions; $id('ai-key').onclick = settings;
+  const shut = () => { sheet.hidden = true; }; $id('ai-x').onclick = shut; sheet.addEventListener('click', e => { if (e.target === sheet) shut(); });
+  function page(tab) { sheet.hidden = false; $id('ai-perm').classList.toggle('on', tab === 'perm'); $id('ai-key').classList.toggle('on', tab === 'key'); view.replaceChildren(); view.scrollTop = 0; }
+
+  /* 🔐 कौन सा काम "हाँ, कर दो" बोलने पर AI ख़ुद submit करे */
   function permissions() {
-    page();
-    view.innerHTML = `<h4>🔐 Permission</h4><p>ON = आप "ठीक है, कर दो" बोलेंगे तो AI ख़ुद बटन दबा देगा।<br>OFF = AI सब भरकर बटन को highlight करेगा, दबाएँगे आप।</p>
+    page('perm');
+    view.innerHTML = `<p>ON = आप "हाँ, कर दो" बोलेंगे तो AI ख़ुद बटन दबा देगा।<br>OFF = AI सब भरकर बटन को highlight करेगा, दबाएँगे आप।</p>
       <label class="ai-row all"><span>⭐ सब ON / OFF</span><input type="checkbox" data-all></label>
       ${PERMS.map(([k, t]) => `<label class="ai-row"><span>${t}</span><input type="checkbox" data-p="${k}"></label>`).join('')}
-      <p>🔒 Password भरना और कुछ हटाना (delete) हमेशा आपके हाथ में रहेगा।</p><button type="button" class="go">← Chat पर वापस</button>`;
+      <p>🔒 Password भरना और कुछ हटाना (delete) हमेशा आपके हाथ में रहेगा।</p>`;
     const boxes = qa('[data-p]', view), all = q('[data-all]', view);
     const show = () => { const p = perms(); boxes.forEach(b => { b.checked = p[b.dataset.p] === true; }); all.checked = boxes.every(b => b.checked); };
     const store = () => { localStorage.setItem('sg_ai_perm', JSON.stringify(Object.fromEntries(boxes.map(b => [b.dataset.p, b.checked])))); show(); };
-    boxes.forEach(b => { b.onchange = store; }); all.onchange = () => { boxes.forEach(b => { b.checked = all.checked; }); store(); };
-    q('.go', view).onclick = chat; show();
+    boxes.forEach(b => { b.onchange = store; }); all.onchange = () => { boxes.forEach(b => { b.checked = all.checked; }); store(); }; show();
   }
 
-  /* 🔑 CHAT AI पर जल्दी-जल्दी 3 बार click → API key + model */
   async function settings() {
-    if (panel.hidden) open();
-    page();
-    view.innerHTML = `<h4>🔑 Google AI Studio</h4><p>1. <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">aistudio.google.com/api-keys</a> खोलें → Create API key → copy करें।<br>2. नीचे paste करके Save दबाएँ।</p>
+    page('key');
+    view.innerHTML = `<p>1. <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">aistudio.google.com/api-keys</a> खोलें → Create API key → copy करें।<br>2. नीचे paste करके Save दबाएँ।</p>
       <label class="f" for="ai-set-key">API key</label><input class="t" id="ai-set-key" type="password" autocomplete="off" placeholder="यहाँ paste करें">
-      <label class="f" for="ai-set-model">Model</label><select class="t" id="ai-set-model"></select>
-      <p style="margin-top:8px">🆓 वाले model AI Studio के Free tier में मुफ़्त हैं (रोज़ की limit के साथ)। Free tier में भेजी गई बात Google अपने products सुधारने में इस्तेमाल कर सकता है।</p>
-      <button type="button" class="go" id="ai-set-save">✓ Save</button><p id="ai-set-msg" role="status" style="margin-top:10px;font-weight:700"></p><button type="button" class="go" id="ai-set-back" style="background:#475569">← Chat पर वापस</button>`;
-    const key = $id('ai-set-key'), model = $id('ai-set-model'), msg = $id('ai-set-msg'), btn = $id('ai-set-save');
-    const fill = (list, cur) => { if (!list.some(m => m.id === cur)) list = [{ id: cur, name: cur }, ...list]; model.replaceChildren(...list.map(m => new Option((m.free ? '🆓 ' : '') + m.name, m.id, false, m.id === cur))); };
-    const load = async () => { try { fill((await api({ action: 'models', key: key.value.trim() })).models, model.value); msg.textContent = ''; } catch (e) { msg.textContent = '⚠️ ' + e.message; } };
-    $id('ai-set-back').onclick = chat; key.onchange = () => { if (key.value.trim()) load(); };
+      <label class="f" for="ai-set-live">🎙️ बोलने वाला Model</label><select class="t" id="ai-set-live"></select>
+      <label class="f" for="ai-set-model">Backup Model (voice न चले तब)</label><select class="t" id="ai-set-model"></select>
+      <p style="margin-top:10px">🆓 वाले model AI Studio के Free tier में मुफ़्त हैं (limit के साथ)। ball चालू रहने पर mic की आवाज़ Google को जाती है, और Free tier में Google उसे अपने products सुधारने में इस्तेमाल कर सकता है।</p>
+      <button type="button" class="go" id="ai-set-save">✓ Save</button><p id="ai-set-msg" role="status" style="margin-top:10px;font-weight:700"></p>`;
+    const key = $id('ai-set-key'), model = $id('ai-set-model'), voice = $id('ai-set-live'), msg = $id('ai-set-msg'), btn = $id('ai-set-save');
+    const fill = (sel, list, cur) => { if (!list.some(m => m.id === cur)) list = [{ id: cur, name: cur }, ...list]; sel.replaceChildren(...list.map(m => new Option((m.free ? '🆓 ' : '') + m.name, m.id, false, m.id === cur))); };
+    const load = async () => { try { const r = await api({ action: 'models', key: key.value.trim() }); fill(model, r.models, model.value); fill(voice, r.voice, voice.value); msg.textContent = ''; } catch (e) { msg.textContent = '⚠️ ' + e.message; } };
+    key.onchange = () => { if (key.value.trim()) load(); };
     btn.onclick = async () => {
       btn.disabled = true; msg.textContent = '⏳ जाँच हो रही है…';
       try {
-        const r = await api({ action: 'save', key: key.value.trim(), model: model.value }); key.value = ''; key.placeholder = 'Save है: ••••' + r.keyTail;
-        msg.textContent = !r.works ? '⚠️ Key save हुई, पर AI ने जवाब नहीं दिया: ' + r.warn : r.using === r.model ? '✅ Save हो गया, AI चालू है।' : `✅ Save हो गया। ${r.model} अभी नहीं चला, इसलिए ${r.using} चलेगा।`;
+        const r = await api({ action: 'save', key: key.value.trim(), model: model.value, live: voice.value }); key.value = ''; key.placeholder = 'Save है: ••••' + r.keyTail; V.err = false; cap('');
+        msg.textContent = r.voice ? '✅ Save हो गया। अब ball दबाकर बोलें।' : r.works ? '✅ Save हो गया। Google की live आवाज़ इस key पर नहीं चली, इसलिए browser की आवाज़ से काम होगा।' : '⚠️ Key save हुई, पर AI ने जवाब नहीं दिया: ' + r.warn;
       } catch (e) { msg.textContent = '⚠️ ' + e.message; }
       btn.disabled = false;
     };
-    fill([], 'gemini-helium');
-    try { const c = await api(); fill([], c.model); if (c.hasKey) { key.placeholder = 'Save है: ••••' + c.keyTail; await load(); } } catch (e) { msg.textContent = '⚠️ ' + e.message; }
+    fill(model, [], 'gemini-helium'); fill(voice, [], 'gemini-live-1');
+    try { const c = await api(); fill(model, [], c.model); fill(voice, [], c.live); if (c.hasKey) { key.placeholder = 'Save है: ••••' + c.keyTail; await load(); } } catch (e) { msg.textContent = '⚠️ ' + e.message; }
   }
-  function clicks(el, once) {      // 1 click = खोलो · जल्दी 3 click = settings
-    let c = 0, t; el?.addEventListener('click', () => { c++; clearTimeout(t); if (c >= 3) { c = 0; settings(); } else t = setTimeout(() => { c = 0; once(); }, 380); });
-  }
-
-  /* ---------- 🎤 बोलना / 🔊 सुनना ---------- */
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; let rec = null;
-  function listen() {
-    if (rec) { rec.stop(); return; }
-    if (!SR) { say('इस browser में 🎤 नहीं चलता। Chrome में खोलें, या keyboard के 🎤 से बोलें।', 'ai'); return; }
-    stopSpeak(); rec = new SR(); rec.lang = 'hi-IN'; rec.interimResults = true;
-    let text = '';
-    rec.onresult = e => { text = [...e.results].map(r => r[0].transcript).join(' '); input.value = text; };
-    rec.onerror = e => { if (e.error === 'not-allowed') say('🎤 की अनुमति बंद है — browser में Microphone → Allow करें।', 'ai'); else if (e.error === 'network') say('🎤 के लिए internet चाहिए।', 'ai'); };
-    rec.onend = () => { rec = null; $id('ai-mic').classList.remove('on'); if (text.trim()) { input.value = ''; send(text); } };
-    try { rec.start(); $id('ai-mic').classList.add('on'); } catch { rec = null; }
-  }
-  const voiceOn = () => localStorage.getItem('ai_voice') !== 'off';
-  const stopSpeak = () => window.speechSynthesis?.cancel();
-  function speak(text) {
-    if (!voiceOn() || !window.speechSynthesis || panel.hidden) return;
-    stopSpeak(); const u = new SpeechSynthesisUtterance(text.replace(/[\p{Extended_Pictographic}*_#]/gu, '')); u.lang = 'hi-IN'; speechSynthesis.speak(u);
-  }
-  const voiceIcon = () => { $id('ai-voice').textContent = voiceOn() ? '🔊' : '🔇'; };
-
-  clicks($id('ai-title'), () => mini(!panel.classList.contains('mini')));
-  clicks(q('#chat-ai-btn'), () => open()); clicks(fab, () => open());
-  $id('ai-x').onclick = () => open(false); $id('ai-perm').onclick = () => view.hidden ? permissions() : chat();
-  $id('ai-mic').onclick = listen; $id('ai-voice').onclick = () => { localStorage.setItem('ai_voice', voiceOn() ? 'off' : 'on'); stopSpeak(); voiceIcon(); };
-  $id('ai-new').onclick = () => { if (busy) return; S.contents = []; S.msgs = []; S.notes = []; S.partial = null; persist(); chat(); };
-  $id('ai-bar').onsubmit = e => { e.preventDefault(); const t = input.value; if (busy || !t.trim()) return; input.value = ''; send(t); };
-  input.addEventListener('focus', () => { if (!pending) mini(false); });
-  voiceIcon();
 
   function boot() {
-    fab.hidden = false;
-    if (S.open) open();
-    if (S.resume) { S.resume = false; persist(); mini(true); loop(); }
+    ui.hidden = false; dock(); window.sgOrb?.(ball, () => { const m = mode(); return { mode: m, level: level(m) }; });
+    const fresh = Date.now() - (S.at2 || 0) < 30e3, job = S.job; S.job = null;
+    const run = job && fresh && (S.on || job.solo) && runTool(job.name, job.args).then(r => `${job.name}: ${JSON.stringify(r).slice(0, 900)}`, () => 'page बदल रहा है');
+    if (!S.on || !fresh) { S.on = S.resume = false; persist(); return; }      // ball बंद थी → form खुलेगा, mic नहीं
+    if (run) V.job = run;
+    start(true);
   }
-  /* शाम का "Receipt Verify बाक़ी" popup AI के highlight को न ढके — काम के बाद अपने समय पर फिर आएगा */
-  if (PAGE === 'app') { const nag = window.nagVerify; window.nagVerify = force => busy || pending || !ring.hidden ? false : nag(force); }
+  /* शाम का "Receipt Verify बाक़ी" popup AI के काम को न ढके — ball बंद होने पर अपने समय से फिर आएगा */
+  if (PAGE === 'app') { const nag = window.nagVerify; window.nagVerify = force => V.on || pending || !ring.hidden ? false : nag(force); }
   if (PAGE === 'app') { const start = window.sgStart; window.sgStart = () => { start(); boot(); }; }
   else if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', boot); else boot();
 
-  window.sgAI = { open, send, settings, permissions, run: (name, args) => TOOLS[name].run(args || {}), turn: () => { S.turn++; }, state: () => S };
+  window.sgAI = { start, stop: halt, settings, permissions, run: runTool, turn: (t = 'हाँ, कर दो') => { S.turn++; S.said = t; }, state: () => S, voice: V };
 })();

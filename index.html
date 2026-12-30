@@ -50,7 +50,7 @@ body{overflow-x:hidden;}
 .login-err{color:#e74c3c;font-size:13px;text-align:center;margin-top:12px;display:none;font-weight:600;}
 
 /* ============ HOME ============ */
-#home-screen{background:#fff;padding:34px 18px 40px;}
+#home-screen{background:#fff;padding:34px 18px 176px;}
 .home-head{position:relative;z-index:2;text-align:center;perspective:800px;margin-bottom:8px;}
 .home-title{font-size:clamp(38px,6vw,62px);font-weight:800;letter-spacing:6px;
   background:linear-gradient(120deg,#b8860b,#ffd700 30%,#8a6508 55%,#ffcc33 78%,#b8860b);
@@ -82,13 +82,6 @@ body{overflow-x:hidden;}
 .tile-6{background:linear-gradient(135deg,#ff9ff3,#e84393);box-shadow:0 14px 28px -10px rgba(232,67,147,.6);}
 .tile-7{background:linear-gradient(135deg,#ff7675,#d63031);box-shadow:0 14px 28px -10px rgba(214,48,49,.65);animation:tileIn .7s cubic-bezier(.2,.9,.3,1.3) .47s backwards, sosPulse 2.2s ease-in-out 1.4s infinite;}
 @keyframes sosPulse{0%,100%{box-shadow:0 14px 28px -10px rgba(214,48,49,.65);}50%{box-shadow:0 14px 28px -10px rgba(214,48,49,.65),0 0 0 8px rgba(214,48,49,.14);}}
-.chat-ai-btn{position:relative;z-index:2;margin-top:30px;width:100%;max-width:980px;padding:20px;border:none;border-radius:22px;cursor:pointer;
-  font-size:20px;font-weight:800;letter-spacing:2px;color:#fff;
-  background:linear-gradient(120deg,#0f2027,#203a43,#2c5364,#203a43,#0f2027);background-size:300% auto;
-  animation:shine 5s linear infinite, tileIn .7s .55s backwards;box-shadow:0 16px 34px -12px rgba(15,32,39,.7);transition:.3s;}
-.chat-ai-btn:hover{transform:translateY(-5px) scale(1.01);}
-.chat-ai-btn .ai-dot{display:inline-block;width:11px;height:11px;background:#2ecc71;border-radius:50%;margin-right:10px;box-shadow:0 0 12px #2ecc71;animation:aiBlink 1.4s infinite;}
-@keyframes aiBlink{0%,100%{opacity:1;}50%{opacity:.3;}}
 
 /* ============ GENERIC SUB SCREEN ============ */
 .sub-screen{padding:26px 16px;align-items:center;}
@@ -883,7 +876,6 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
     <button class="tile tile-9" data-go="tally"><span class="t-ico">📊</span><span class="t-name">Tally View</span></button>
     <button class="tile tile-10" data-go="emergency"><span class="t-ico">🚨</span><span class="t-name">Emergency Wala</span></button>
   </div>
-  <button type="button" class="chat-ai-btn" id="chat-ai-btn"><span class="ai-dot"></span>🤖 CHAT AI</button>
 </div>
 
 <!-- NOTEBOOK -->
@@ -1038,6 +1030,7 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
 <script src="wa-admin.js"></script>
 <script src="call.js"></script>
 <script src="emergency.js"></script>
+<script src="sg-orb.js"></script>
 <script src="sg-ai.js"></script>
 </template>
 <script src="sg-login.js"></script>

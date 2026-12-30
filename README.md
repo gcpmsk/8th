@@ -797,12 +797,23 @@ SELECT objection_id,delivery,last_error,meta_id FROM wa_decisions ORDER BY updat
 
 ---
 
-## 🤖 CHAT AI (`sg-ai.js`, `functions/api/ai.js`)
+## 🔮 AI Ball — बोलकर website चलाना (`sg-ai.js`, `sg-orb.js`, `functions/api/ai.js`)
 
-Home के **🤖 CHAT AI** button या हर screen के नीचे-दाएँ 🤖 से खुलता है। 🎤 बोलकर या लिखकर काम बताएँ — AI असली form खोलकर भरता है और आख़िरी बटन पर हरा घेरा लगाता है।
+Chat window नहीं है। हर screen पर एक ball है (Home पर नीचे बीच में)। **1 click = शुरू**, AI आवाज़ में पूछता है, आप बोलते हैं, और पीछे असली form खुलते और भरते रहते हैं। Page बदलने पर भी बात जारी रहती है। **दोबारा 1 click = बंद।** आख़िरी बटन पर हरा घेरा लगता है।
 
-**चालू करना (एक बार):** CHAT AI पर जल्दी-जल्दी **3 बार click** → [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys) की key paste → **Save**। Default model `gemini-helium` (Free tier)। Limit ख़त्म होने पर अगला मुफ़्त model अपने आप।
-Key PostgreSQL की `sg_ai_cfg` table में रहती है (अपने आप बनती है), `sg_store` या browser में नहीं। चाहें तो इसकी जगह Cloudflare secret `GEMINI_API_KEY` रखें।
+| Ball | मतलब |
+|---|---|
+| नीली-बैंगनी + 🎤 | बंद (mic बंद) |
+| हरी-फ़िरोज़ी, लहरें | सुन रहा है |
+| नारंगी-गुलाबी | बोल रहा है (ज़ोर से बोलकर बीच में टोक सकते हैं) |
+| तेज़ घूमती | सोच रहा / form भर रहा है |
+| हरी | आख़िरी बटन आपके click का इंतज़ार कर रहा है |
+| लाल | कोई दिक्कत — साथ में कारण लिखा आता है |
+
+**चालू करना (एक बार):** ball पर जल्दी-जल्दी **3 बार click** → [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys) की key paste → **Save** → browser में Mic **Allow**। Ball को पकड़कर दूसरे कोने में रख सकते हैं।
+
+**आवाज़:** Gemini Live (`gemini-live-1`, फिर `gemini-4-live`; दोनों Free tier में)। Browser को असली key नहीं, `POST /api/ai {action:'live'}` से एक बार चलने वाला 30 मिनट का token मिलता है। Live न चले तो browser की आवाज़ + `gemini-helium` और बाकी मुफ़्त models।
+Key PostgreSQL की `sg_ai_cfg` table में रहती है (अपने आप बनती है), `sg_store` या browser में नहीं। चाहें तो इसकी जगह Cloudflare secret `GEMINI_API_KEY` रखें। 75 सेकंड चुप रहने पर mic अपने आप बंद (बटन तैयार हो तो 3 मिनट)।
 
 | बोलें | AI क्या करता है |
 |---|---|
@@ -815,6 +826,6 @@ Key PostgreSQL की `sg_ai_cfg` table में रहती है (अपन
 | "गलत entry काटो" | entry highlight; **जल्दी-जल्दी 4 बार click** से कटती है (माल आवत में 3 click = Rate) |
 | जमा, नगद नाम, खर्च, Labour, IN/OUT HOME, Order, Set Rate, Wheat Slip | वही असली form |
 
-**🔐 Permission** — हर काम का ON/OFF और "सब ON/OFF"। शुरू में सब OFF: AI भरेगा, दबाएँगे आप। ON हो तो भी AI तभी submit करता है जब form तैयार होने के बाद आप "ठीक है, कर दो" कहें (यह रोक code में है)। Password भरना और delete हमेशा user के हाथ में।
+**🔐 Permission** — हर काम का ON/OFF और "सब ON/OFF"। शुरू में सब OFF: AI भरेगा, दबाएँगे आप। ON हो तो भी AI तभी submit करता है जब वह सार बता चुका हो और उसके बाद आप "ठीक है, कर दो" कहें; "नहीं / सही नहीं / गलत है" को हाँ नहीं माना जाता (यह रोक code में है)। Password भरना और delete हमेशा user के हाथ में।
 
-Free tier में भेजी गई बातचीत Google अपने products सुधारने में इस्तेमाल कर सकता है। Tests: `ai.test.mjs`।
+Ball चालू रहने पर mic की आवाज़ Google को जाती है; Free tier में Google उसे अपने products सुधारने में इस्तेमाल कर सकता है। Tests: `ai.test.mjs`।
