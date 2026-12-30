@@ -226,7 +226,7 @@ function sbMaalHTML(live){
 ========================================================= */
 function sbNagadHTML(db,live){
   const rows=(db.nagad||[]).filter(r=>!r.cut).map(r=>
-    `<div class="sb-line ${r.mode==='online'?'red':'blue'}"><span class="sb-amt">${sbF(r.amount)}</span><span class="sb-txt">${esc(r.name)}${r.address?` (${esc(r.address)})`:''}${r.mode==='online'?' <b>A/C</b>':''}${r.mode==='home'?' <b>(Home)</b>':''}${r.item?` — ${esc(r.item)}`:''}</span></div>`).join('');
+    `<div class="sb-line ${r.mode==='online'?'red':'blue'}"><span class="sb-amt">${sbF(r.amount)}</span><span class="sb-txt">${esc(r.name)}${nagadBillRef(r)}${r.address?` (${esc(r.address)})`:''}${r.mode==='online'?' <b>A/C</b>':''}${r.mode==='home'?' <b>(Home)</b>':''}${r.item?` — ${esc(r.item)}`:''}</span></div>`).join('');
   const man=sbManHTML('nagad');
   return (rows+man||`<div class="sb-empty">— खाली —</div>`) + (live?`<div class="add-strip" data-sbadd="nagad">+ नयी नगद नाम entry</div>`:'');
 }

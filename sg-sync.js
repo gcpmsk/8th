@@ -97,7 +97,7 @@
        वह local से भी हटा दो
      → Postgres में edit/delete करते ही सारे mobiles पर वही data दिखेगा */
   function applyRows(rows) {
-    var changed = 0, maxTs = parseInt(jget(CURSOR_KEY, 0), 10) || 0;
+    var changed = [], maxTs = parseInt(jget(CURSOR_KEY, 0), 10) || 0;
     var serverKeys = {};
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
@@ -110,13 +110,13 @@
       if (pending) continue;                    // भेजना बाक़ी है → छोड़ दो
 
       if (r.value === null || r.value === undefined) {
-        if (rawGet(r.key) !== null) { rawRemove(r.key); changed++; }
+        if (rawGet(r.key) !== null) { rawRemove(r.key); changed.push(r.key); }
         delete meta[r.key];
       } else {
         var localTs = parseInt(meta[r.key], 10) || 0;
         if (ts < localTs) continue;             // local ज़्यादा नया है
         var s; try { s = JSON.stringify(r.value); } catch (e) { continue; }
-        if (rawGet(r.key) !== s) { try { rawSet(r.key, s); } catch (e2) { continue; } changed++; }
+        if (rawGet(r.key) !== s) { try { rawSet(r.key, s); } catch (e2) { continue; } changed.push(r.key); }
         meta[r.key] = ts;
       }
     }
@@ -129,7 +129,7 @@
       if (Object.prototype.hasOwnProperty.call(queue, k)) continue;  // भेजना बाक़ी
       toRemove.push(k);
     }
-    toRemove.forEach(function (k) { rawRemove(k); delete meta[k]; changed++; });
+    toRemove.forEach(function (k) { rawRemove(k); delete meta[k]; changed.push(k); });
 
     saveMeta();
     jset(CURSOR_KEY, maxTs);
@@ -163,7 +163,7 @@
      2) localStorage wrap — हर बदलाव queue में
      ===================================================================== */
   function enqueue(key, valueStr) {
-    var ts = now();
+    var ts = Math.max(now(), (Number(meta[key]) || 0) + 1);
     meta[key] = ts;
     var val = null;
     if (valueStr !== null) {
@@ -172,6 +172,7 @@
     }
     queue[key] = { value: val, updated_at: ts };
     saveMeta(); saveQueue();
+    setStatus('busy', 'Save होना बाकी है…');
     schedulePush();
   }
 
@@ -242,8 +243,8 @@
         });
         saveQueue();
         pushing = false;
-        setStatus('ok', 'Database में save ✔');
         if (Object.keys(queue).length) schedulePush();
+        else setStatus('ok', 'Database में save ✔');
       })
       .catch(function (err) {
         pushing = false;
@@ -293,8 +294,8 @@
           return;
         }
         var c = applyRows(d.rows);
-        setStatus('ok', 'Database से जुड़ा है');
-        if (c) refreshUI();
+        if (!Object.keys(queue).length) setStatus('ok', 'Database से जुड़ा है');
+        if (c.length) refreshUI(c);
       })
       .catch(function (err) {
         lastError = String(err && err.message || err);
@@ -302,8 +303,8 @@
       });
   }
 
-  function refreshUI() {
-    try { if (typeof window.sgSyncOnRemote === 'function') { window.sgSyncOnRemote(); return; } } catch (e) {}
+  function refreshUI(keys) {
+    try { if (typeof window.sgSyncOnRemote === 'function') { window.sgSyncOnRemote(keys); return; } } catch (e) {}
     try { if (typeof window.renderAll === 'function') window.renderAll(); } catch (e) {}
     try { if (typeof window.tvRefresh === 'function') window.tvRefresh(); } catch (e) {}
   }

@@ -69,7 +69,6 @@ function hashScreen(){
   if(h && h!=='login' && SCREENS[h]) return h;
   return '';
 }
-window.sgStart=()=>go(hashScreen()||'home');
 
 /* ---------- state / storage ---------- */
 const DATE = todayStr();
@@ -168,7 +167,27 @@ function migrate(db){ ['rokad','jama','maal','nagad','kharch','inhome','receipts
     }
   });
 }
-function save(){ localStorage.setItem(KEY,JSON.stringify(DB)); try{ if(window.tvRefresh) tvRefresh(); }catch(e){} }
+function save(section){
+  if(DB.totals) DB.totals=computeTotals(DB);
+  localStorage.setItem(KEY,JSON.stringify(DB));
+  window.tvRefresh?.();
+  if(section==='nagad') window.waPublishCust?.();
+}
+// sg-sync has already replaced localStorage. Re-read the actual notebook
+// before rendering, otherwise the next save would overwrite remote payments.
+window.sgSyncOnRemote=keys=>{
+  if(!keys || keys.includes(KEY)) enterEditDate(CUR_DATE);
+  window.tvRefresh?.();
+  if($('#notebook-screen.active')) renderAll();
+  if($('#sbook-screen.active')) window.renderSBook?.();
+  if($('#tally-screen.active')){
+    if(document.activeElement?.id==='tv-search') tvRenderRowsOnly();
+    else window.renderTally?.();
+  }
+};
+window.addEventListener('storage',e=>{
+  if(e.storageArea===localStorage && e.key?.startsWith('sg_')) window.sgSyncOnRemote([e.key]);
+});
 /* Tally की गाड़ी list — tally.js से (न मिले तो fallback) */
 function VEH_LIST(){ return window.TV_VEHICLES || [
   {no:'BR34GA8293',kind:'pickup',label:'Pickup',icon:'🛻'},
@@ -540,33 +559,75 @@ function openMaal(editIdx=null, subKey='plain'){
 ========================================================= */
 function openNagad(editIdx=null){
   const e = editIdx!==null? DB.nagad[editIdx] : {};
+  const items=['आटा बोरा','सत्तू','बेसन','आटा','चोकर'];
+  if(e.item && !items.includes(e.item)) items.push(e.item);
   popup({
     title:'नगद नाम खाते',
     body:`<div class="pp-note">माल आवत का Serial No डालें → नाम-पता अपने आप 🪄</div>
-      <div class="f-row"><label>Serial No</label><input type="number" id="ng-serial" inputmode="numeric" placeholder="(optional)" value="${e.serialRef??''}"></div>
-      <div class="f-row"><label>नाम</label><input type="text" id="ng-name" list="ng-staff-list" value="${e.name||''}"></div>
+      <div class="f-row"><label>Serial No</label><input type="number" id="ng-serial" inputmode="numeric" placeholder="(optional)" value="${esc(e.serialRef)}"></div>
+      <div class="f-row"><label>नाम</label><input type="text" id="ng-name" list="ng-staff-list" value="${esc(e.name)}"></div>
       <datalist id="ng-staff-list">${(attStaffGlobal()||[]).map(n=>`<option value="${esc(n)}"></option>`).join('')}</datalist>
-      <div class="f-row"><label>पता</label><input type="text" id="ng-addr" value="${e.address||''}"></div>
-      <div class="f-row"><label>Amount</label><input type="number" id="ng-amt" inputmode="decimal" value="${e.amount??''}"></div>
+      <div class="f-row"><label>पता</label><input type="text" id="ng-addr" value="${esc(e.address)}"></div>
+      <div class="pp-note" id="ng-balance" aria-live="polite" hidden></div>
+      <div class="f-row"><label>Amount</label><input type="number" id="ng-amt" inputmode="decimal" value="${esc(e.amount)}"></div>
       ${segRow('कहाँ से दिया',[{v:'cash',t:'💵 Mill'},{v:'online',t:'🏦 A/C'},{v:'home',t:'🏠 Home'}], e.mode||'cash')}
-      <div class="f-row"><label>Item ले गया</label><select id="ng-item"><option value="">— नहीं —</option>${['आटा बोरा','सत्तू','बेसन','आटा','चोकर'].map(x=>`<option ${e.item===x?'selected':''}>${x}</option>`).join('')}</select></div>`,
+      <div class="f-row"><label>Item ले गया</label><select id="ng-item"><option value="">— नहीं —</option>${items.map(x=>`<option ${e.item===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>`,
     foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="ng-save">✓ Save</button></div>`,
     onOpen(bk){
       wireSeg(bk);
-      bk.querySelector('#ng-serial').addEventListener('input',()=>{
-        const sn=parseInt(bk.querySelector('#ng-serial').value);
-        const m=DB.maal.find(x=>x.serial===sn);
-        if(m){ bk.querySelector('#ng-name').value=m.name; bk.querySelector('#ng-addr').value=m.address||''; toast('Serial '+sn+' → '+m.name); }
+      const serial=bk.querySelector('#ng-serial'), nm=bk.querySelector('#ng-name');
+      const addr=bk.querySelector('#ng-addr'), hint=bk.querySelector('#ng-balance');
+      let billDate=e.billDate||CUR_DATE;
+      function creditor(){
+        const key=tvK(nm.value), all=tvBuild().cred;
+        if(e.partyKey && key===tvK(e.name)) return all.find(p=>p.key===e.partyKey);
+        const original=all.find(p=>p.key===key);
+        if(original) return original;
+        const matches=all.filter(p=>tvK(p.name)===key);
+        return matches.length===1?matches[0]:null;
+      }
+      const findBill=p=>p?.due.find(d=>d.serial && d.date===billDate && Number(d.serial)===Number(serial.value));
+      function showBalance(){
+        const p=creditor(), bill=findBill(p);
+        hint.hidden=!p && !serial.value;
+        if(serial.value){
+          hint.textContent=!bill||bill.cut?'Serial और नाम जाँचें':
+            `${billDate} · बिल ₹${fmt(bill.amt)} · Paid ₹${fmt(bill.paidAmt)} · Due ₹${fmt(bill.remaining)}`;
+        }else if(p){
+          hint.textContent=`Paid ₹${fmt(p.paidT)} · ${p.bal<0?'Advance':'Due'} ₹${fmt(Math.abs(p.bal))}`;
+        }
+      }
+      serial.addEventListener('input',()=>{
+        billDate=CUR_DATE;
+        const m=DB.maal.find(x=>Number(x.serial)===Number(serial.value));
+        if(m){ nm.value=m.name||''; addr.value=m.address||''; }
+        showBalance();
       });
-      bk.querySelector('#ng-save').addEventListener('click',()=>{
-        const name=bk.querySelector('#ng-name').value.trim(), amt=parseFloat(bk.querySelector('#ng-amt').value)||0;
-        if(!name||amt<=0){ toast('नाम और Amount भरें'); return; }
-        const rec={name,address:bk.querySelector('#ng-addr').value.trim(),amount:amt,
-          serialRef:parseInt(bk.querySelector('#ng-serial').value)||null,
+      nm.addEventListener('input',showBalance);
+      if(editIdx!==null) showBalance();
+      bk.querySelector('#ng-save').addEventListener('click',ev=>{
+        if(ev.currentTarget.disabled) return;
+        const name=nm.value.trim(), amt=tvPaise(bk.querySelector('#ng-amt').value)/100;
+        if(!name||!Number.isFinite(amt)||amt<=0){ toast('नाम और Amount भरें'); return; }
+        const p=creditor(), bill=findBill(p);
+        if(serial.value && (!bill||bill.cut)){ toast('नाम और Serial जाँचें या Serial खाली रखें'); return; }
+        if(editIdx!==null && DB.nagad[editIdx]!==e){ toast('खाता बदल गया है। Entry दोबारा खोलें'); return; }
+        const staff=attStaffGlobal().some(n=>tvK(n)===tvK(name));
+        const keepParty=e.partyKey && tvK(name)===tvK(e.name);
+        const rec={...e,name,address:addr.value.trim(),amount:amt,
+          serialRef:bill?.serial||null,billDate:bill?.date,
+          partyKey:(bill || keepParty || !staff) ? p?.key : undefined,
           mode:segVal(bk)||'cash', item:bk.querySelector('#ng-item').value||'',
           ts:e.ts||nowTS(),cut:e.cut||false};
-        if(editIdx!==null){ rec.edited=e.edited; rec.ets=e.ets; rec.edate=e.edate; stampEdit(rec); DB.nagad[editIdx]=rec; } else { DB.nagad.push(rec); logChange({sec:'नगद नाम खाते',what:'नयी entry',name:rec.name,neu:rec.amount,note:rec.address||''}); }
-        save(); closePopup(); renderAll();
+        ev.currentTarget.disabled=true;
+        if(editIdx!==null){ stampEdit(rec); DB.nagad[editIdx]=rec; }
+        else DB.nagad.push(rec);
+        try{ save('nagad'); }catch(err){
+          if(editIdx!==null) DB.nagad[editIdx]=e; else DB.nagad.pop();
+          ev.currentTarget.disabled=false; toast('Payment save नहीं हुआ। डिवाइस की जगह जाँचें।'); return;
+        }
+        if(editIdx===null) logChange({sec:'नगद नाम खाते',what:'नयी entry',name:rec.name,neu:rec.amount,note:rec.address||''});
+        closePopup(); renderAll();
       });
     }
   });
@@ -862,7 +923,15 @@ function buildJama(db,live){
       <span class="ts">${r.ts}</span>${editTag(r)}</div>`
   ).join('') + (live?`<div class="add-strip" data-add="jama">+ नयी जमा entry</div>`:'');
 }
-function buildMaal(db,live){
+function buildMaal(db,live,date=CUR_DATE){
+  const payments=new Map();
+  if(db.maal.length && typeof tvBuild==='function'){
+    for(const p of tvBuild().cred) for(const bill of p.due){
+      if(bill.src==='maal' && bill.date===date && bill.paidAmt>0){
+        payments.set(bill.sidx,`<div class="bill-paid">Paid ₹${fmt(bill.paidAmt)} · Due ₹${fmt(bill.remaining)}</div>`);
+      }
+    }
+  }
   return db.maal.map((r,i)=>{
     /* value हमेशा दिखे — भरा हो तो digit, खाली हो तो — */
     const w=(v,lbl)=>`<span class="m-cell"><span class="m-lbl">${lbl}</span>-${v===null||v===undefined||v===''?'<span style="color:#b6bcc9">—</span>':fmt(v)}</span>`;
@@ -876,7 +945,7 @@ function buildMaal(db,live){
         <div class="s-amt"><span class="maal-serial">${r.serial}</span></div>
         <div class="s-name"><span class="amt">${fmt(amt)}</span>${esc(r.label||'')}${r.opt?` <small>(${esc(r.opt)})</small>`:''}</div>
         ${r.name?`<div class="s-who">${esc(r.name)}${r.address?` (${esc(r.address)})`:''}</div>`:''}
-        <div class="s-calc">${fmt(r.qty||0)}${esc(un)} × ${r.rate===null||r.rate===undefined?'<span style="color:#b6bcc9">?</span>':fmt(r.rate)}rs</div>
+        ${payments.get(i)||''}<div class="s-calc">${fmt(r.qty||0)}${esc(un)} × ${r.rate===null||r.rate===undefined?'<span style="color:#b6bcc9">?</span>':fmt(r.rate)}rs</div>
         ${r.vehicle?`<div class="m-veh">गाडी नं०- ${esc(r.vehicle)}</div>`:''}
         <span class="ts">${r.ts}</span>${editTag(r)}</div>`;
     }
@@ -897,7 +966,7 @@ function buildMaal(db,live){
       <div class="m-top">
         <div class="m-left">
           <div class="m-name"><span class="maal-serial">${r.serial}</span>${r.label?`<span class="m-cat">${esc(r.label)}${r.opt?' · '+esc(r.opt):''}</span> `:''}${esc(r.name)}${r.address?` (${esc(r.address)})`:''}</div>
-          ${mid}
+          ${mid}${payments.get(i)||''}
         </div>
         <div class="maal-badge"><span class="dp">D&nbsp;P&nbsp;W</span><span class="dpw-val">${picShow} = ${r.dust||0}/${r.plastic||0}/${r.wet||0}</span></div>
         <div class="maal-rate ${r.rate===null||r.rate===undefined?'empty':''}">RATE-${r.rate===null||r.rate===undefined?'?':fmt(r.rate)}${r.rateUnit?'/'+(r.rateUnit==='बोरा'?'🧺बोरा':esc(r.rateUnit)):''}</div>
@@ -905,11 +974,14 @@ function buildMaal(db,live){
       <span class="ts">${r.ts}</span>${editTag(r)}</div>`;
   }).join('') + (live?`<div class="add-strip" data-add="maal">+ नयी माल आवत entry (Wheat/Bag/Daal/Roast)</div>`:'') + buildIOCard(db,live);
 }
+function nagadBillRef(r){
+  return r.serialRef?` <small>माल #${esc(r.serialRef)}${r.billDate?' · '+esc(r.billDate):''}</small>`:'';
+}
 function buildNagad(db,live){
   const modeTag={cash:'',online:' <span class="ac-mark">A/C</span>',home:' <b>(Home)</b>',counter:' (Con-ter)'};
   return db.nagad.map((r,i)=>
     `<div class="hw-entry ${r.cut?'cut':''} ${r.edited?'edited':''} ${r.mode==='online'?'is-ac':''} ${r.mode==='home'?'is-home':''}" data-sec="nagad" data-i="${i}">
-      <span class="amt">${fmt(r.amount)}</span>${esc(r.name)}${r.address?` <small>(${esc(r.address)})</small>`:''}${r.item?` — ${esc(r.item)}`:''}${modeTag[r.mode]||''}
+      <span class="amt">${fmt(r.amount)}</span>${esc(r.name)}${r.address?` <small>(${esc(r.address)})</small>`:''}${r.item?` — ${esc(r.item)}`:''}${modeTag[r.mode]||''}${nagadBillRef(r)}
       <span class="ts">${r.ts}</span>${editTag(r)}</div>`
   ).join('') + (live?`<div class="add-strip" data-add="nagad">+ नयी नगद नाम entry</div>`:'');
 }
@@ -1034,7 +1106,7 @@ function injectTotals(rootSel,T){
 function renderTotals(){
   $$('#notebook .total-block,#notebook .grand-block').forEach(x=>x.remove());
   if(!DB.totals) return;
-  injectTotals('#notebook',DB.totals);
+  injectTotals('#notebook',computeTotals(DB));
 }
 
 /* TOTAL button = toggle: एक बार = दिखाओ, दूसरी बार = हटाओ */
@@ -1162,7 +1234,7 @@ function handleEntryTap(entry){
     const sec=entry.dataset.sec, i=+entry.dataset.i;
     if(n>=4){ // 4 taps = cut ; cut entry + 4 taps = password → restore/delete
       if(!DB[sec][i].cut){
-        DB[sec][i].cut=true; save(); renderAll();
+        DB[sec][i].cut=true; save(sec); renderAll();
         toast('Entry काट दी गई ✂️ (total में नहीं जुड़ेगी)');
       }else{
         askPassword(()=>openCutManage(sec,i),'🔐 कटी Entry — Password');
@@ -1186,7 +1258,7 @@ function openEntryOptions(sec,i){
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">Cancel</button>`,
     onOpen(bk){
       bk.querySelector('#eo-edit').addEventListener('click',()=>{ closePopup(); SEC_OPEN[sec](i); });
-      bk.querySelector('#eo-cut').addEventListener('click',()=>{ closePopup(); DB[sec][i].cut=true; save(); renderAll(); toast('Entry काट दी गई ✂️'); });
+      bk.querySelector('#eo-cut').addEventListener('click',()=>{ closePopup(); DB[sec][i].cut=true; save(sec); renderAll(); toast('Entry काट दी गई ✂️'); });
     }
   });
 }
@@ -1202,9 +1274,9 @@ function openCutManage(sec,i){
       </div>`,
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">Cancel</button>`,
     onOpen(bk){
-      bk.querySelector('#cm-restore').addEventListener('click',()=>{ DB[sec][i].cut=false; save(); closePopup(); renderAll(); toast('Entry वापस जुड़ गई ✔'); });
+      bk.querySelector('#cm-restore').addEventListener('click',()=>{ DB[sec][i].cut=false; save(sec); closePopup(); renderAll(); toast('Entry वापस जुड़ गई ✔'); });
       const rt=bk.querySelector('#cm-rate'); if(rt) rt.addEventListener('click',()=>{ closePopup(); openMaalRate(i); });
-      const dl=bk.querySelector('#cm-delete'); if(dl) dl.addEventListener('click',()=>{ DB[sec].splice(i,1); save(); closePopup(); renderAll(); toast('Entry delete ✔'); });
+      const dl=bk.querySelector('#cm-delete'); if(dl) dl.addEventListener('click',()=>{ DB[sec].splice(i,1); save(sec); closePopup(); renderAll(); toast('Entry delete ✔'); });
     }
   });
 }
@@ -1283,7 +1355,7 @@ function notebookHTML(db,date,withTotal){
       <div class="nb-date">${date}</div>
       <div class="nb-cols-head"><div class="nb-col-title">माल आवत खाते</div><div class="nb-col-title">नगद नाम खाते</div></div>
       <div class="nb-body"><div class="nb-colline"></div>
-        <div class="nb-col" id="col-maal">${buildMaal(db,false)}</div>
+        <div class="nb-col" id="col-maal">${buildMaal(db,false,date)}</div>
         <div class="nb-col-stack">
           <div class="nb-col right-col" id="col-nagad">${buildNagad(db,false)}</div>
           <div class="kharch-divider">नगद खर्च</div>
@@ -1503,7 +1575,7 @@ function printNotebook(db,date,withTotal){
   host.appendChild(snap.firstElementChild);
   if(withTotal){
     // totals को detached DOM में ही inject करो
-    const T=db.totals||computeTotals(db);
+    const T=computeTotals(db);
     const q=s=>host.querySelector(s);
     q('#col-rokad')?.insertAdjacentHTML('beforeend', totalBlockHTML(T.rokadAdd,T.rokadAC,T.rokadFinal,'रोकड + नगदी बिक्री',grandBlockHTML(T)));
     q('#col-jama')?.insertAdjacentHTML('beforeend', totalBlockHTML(T.jamaAdd,T.jamaAC,T.jamaFinal,'जमा खाते नाम'));
@@ -2344,10 +2416,13 @@ function nagVerify(force){
   return true;
 }
 const _saveOrig=save;
-save=function(){ _saveOrig(); setTimeout(()=>nagVerify(),400); };
+save=function(section){ _saveOrig(section); setTimeout(()=>nagVerify(),400); };
 setInterval(()=>{ if(!$('#live-popup')) nagVerify(); },180000);
 
 /* init */
 renderAll();
 setTimeout(()=>nagVerify(),1500);
 window.closePopup=closePopup;
+
+// Only signal readiness once initialization succeeded.
+window.sgStart=()=>go(hashScreen()||'home');

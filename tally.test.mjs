@@ -72,3 +72,29 @@ test('Creditors list also shows Staff', { skip }, () => {
   t.TVS.view = 'cred'; t.TVS.chip = 'all'; t.TVS.q = '';
   const html = t.tvRowsHTML(); assert.ok(html.includes('Sonu') && html.includes('Ram'));
 });
+
+test('serial payments take priority, FIFO covers multiple bills and excess is advance', {skip}, () => {
+  const data=nb();
+  data.maal=[1,2,3].map(serial=>({...data.maal[0],serial,amount:100}));
+  data.nagad=[{name:'RAM',amount:120},{name:'Ram',serialRef:3,amount:10,mode:'home'},
+    {name:'Ram',serialRef:3,amount:30},{name:'Ram',amount:25,cut:true}];
+  const w=boot({['sg_nb_'+T]:data});
+  const p=w.__t.tvBuild().cred[0];
+  assert.deepEqual(Array.from(p.due,b=>b.remaining),[0,80,60]);
+  assert.deepEqual([p.bal,p.paidT,p.openBills],[140,160,2]);
+  data.nagad.push({name:'Ram',amount:150.25});
+  w.localStorage.setItem('sg_nb_'+T,JSON.stringify(data));
+  const paid=w.__t.tvBuild(true).cred[0];
+  assert.deepEqual([paid.bal,paid.paidT,paid.openBills],[-10.25,310.25,0]);
+  assert.match(w.__t.tvRowsHTML(),/Advance ₹10.25/);
+  w.close();
+});
+
+test('a payment linked to a supplier bill is not also a staff withdrawal', {skip}, () => {
+  const data=nb();data.maal[0].serial=1;
+  data.nagad=[{name:'Ram',serialRef:1,amount:70},{name:'Ram',amount:120,address:'mill staff'}];
+  const w=boot({['sg_nb_'+T]:data,sg_staff:['Ram']});
+  const {cred,staff}=w.__t.tvBuild();
+  assert.equal(cred[0].bal,930);assert.equal(staff[0].dueT,120);
+  w.close();
+});

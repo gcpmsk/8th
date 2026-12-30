@@ -10,7 +10,8 @@
 const tvN   = v => { const n = parseFloat(String(v).replace(/,/g,'')); return isNaN(n) ? 0 : n; };
 const tvK   = s => String(s||'').trim().toUpperCase().replace(/\s+/g,' ');
 const tvE   = s => (typeof esc==='function' ? esc(s) : String(s??''));
-const tvF   = n => (typeof fmt==='function' ? fmt(Math.round(tvN(n))) : String(Math.round(tvN(n))));
+const tvPaise = n => Math.round(tvN(n)*100);
+const tvF = n => typeof fmt==='function' ? fmt(tvPaise(n)/100) : String(tvPaise(n)/100);
 function tvDV(d){ const m=/^(\d{2})-(\d{2})-(\d{4})$/.exec(d||''); return m? (+m[3])*10000+(+m[2])*100+(+m[1]) : 0; }
 function tvToday(){ const d=new Date(); return `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`; }
 function tvAge(d){ const p=/^(\d{2})-(\d{2})-(\d{4})$/.exec(d||''); if(!p) return 0;
@@ -70,37 +71,78 @@ function tvNB(d){ const x=tvJSON('sg_nb_'+d,null); if(!x) return null;
   ['rokad','jama','maal','nagad','kharch','inhome','receipts'].forEach(k=>{ if(!Array.isArray(x[k])) x[k]=[]; }); return x; }
 
 /* माल आवत entry की final amount + receipt no */
-function tvMaalAmt(m,date){
+function tvMaalAmt(m,wh){
   if(m.kind==='simple') return {amt: tvN(m.amount)|| tvN(m.qty)*tvN(m.rate), rno:'', final:true};
-  const wh = tvArr('sg_wrcpt_'+date).find(r=>r.serial && Number(r.serial)===Number(m.serial));
   if(wh && tvN(wh.finalPay)>0) return {amt:tvN(wh.finalPay), rno:String(wh.no||m.rst||''), final:true};
   const wt = (m.kind==='fill') ? tvN(m.fillTotal) : tvN(m.nett);
   return {amt: wt*tvN(m.rate), rno:String(m.rst||''), final: wt>0 && tvN(m.rate)>0};
+}
+
+// Rebuild allocations from the original entries. Edits, cuts and restores must
+// never require a second write to the original bill or to an older notebook.
+function tvSettleCreditor(p){
+  const bills=p.due.filter(d=>!d.cut).sort((a,b)=>tvDV(a.date)-tvDV(b.date));
+  const bySerial=new Map();
+  const ref=(date,serial)=>date+':'+Number(serial);
+  for(const bill of bills){
+    bill.remaining=tvPaise(bill.amt)/100;
+    if(bill.serial) bySerial.set(ref(bill.date,bill.serial),bill);
+  }
+  // Reserve payments for their selected माल आवत first. Unassigned money
+  // (including excess and opening advances) settles oldest bills first.
+  let pool=0;
+  for(const payment of p.paid){
+    if(payment.cut) continue;
+    let amount=tvPaise(payment.amt);
+    const bill=payment.serialRef && bySerial.get(ref(payment.billDate,payment.serialRef));
+    if(bill){
+      const used=Math.min(amount,tvPaise(bill.remaining));
+      bill.remaining=(tvPaise(bill.remaining)-used)/100;
+      amount-=used;
+    }
+    pool+=amount;
+  }
+  for(const bill of bills){
+    const used=Math.min(pool,tvPaise(bill.remaining));
+    pool-=used;
+    bill.remaining=(tvPaise(bill.remaining)-used)/100;
+    bill.paidAmt=(tvPaise(bill.amt)-tvPaise(bill.remaining))/100;
+  }
+  p.openBills=bills.filter(d=>d.remaining>0).length;
 }
 
 /* पूरा C/D ledger — cache के साथ */
 let TV_CACHE=null;
 function tvBuild(force){
   if(TV_CACHE && !force) return TV_CACHE;
-  const cred={}, deb={}, staffPaid={};
+  const cred=Object.create(null), deb=Object.create(null), staffPaid=Object.create(null);
+  const aliases=tvJSON(TV_ALIAS,{});
+  const aliasKeys=new Map();
+  for(const [key,profile] of Object.entries(aliases)){
+    const name=tvK(profile?.name);
+    if(name) aliasKeys.set(name,aliasKeys.has(name)?null:key);
+  }
   const staffNames = new Set((tvArr('sg_staff')||[]).map(tvK));
   for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i);
     if(k && k.indexOf('sg_att_')===0){ const a=tvJSON(k,{}); (a.staff||[]).forEach(n=>staffNames.add(tvK(n))); } }
 
-  const C = (map,name,addr) => { const key=tvK(name); if(!key) return null;
+  const C = (map,name,addr,key=tvK(name)) => { if(!key) return null;
     if(!map[key]) map[key]={key,name:String(name).trim(),address:addr||'',due:[],paid:[],cats:{}};
     if(addr && !map[key].address) map[key].address=addr; return map[key]; };
 
+  const payments=[];
   const dates = tvDates('sg_nb_');
   /* --- notebook --- */
   dates.forEach(date=>{
     const db=tvNB(date); if(!db) return;
+    const slips=new Map(tvArr('sg_wrcpt_'+date).filter(r=>r.serial).map(r=>[Number(r.serial),r]));
     /* माल आवत खाते → CREDITOR due (हमें देना है) */
     (db.maal||[]).forEach((m,mi)=>{
       if(!m.name) return;
       const cat = m.cat || 'wheat';
       const c=C(cred,m.name,m.address); if(!c) return;
-      const A=tvMaalAmt(m,date);
+      const slip=slips.get(Number(m.serial));
+      const A=tvMaalAmt(m,slip);
       c.cats[cat]=1;
       const ov=(m.tvAmt!==undefined&&m.tvAmt!==null)?tvN(m.tvAmt):null;
       c.due.push({date, amt:(ov!==null?ov:A.amt), cut:!!m.cut||!!m.tvCut, final:A.final, cat, sub:m.sub||'',
@@ -108,16 +150,9 @@ function tvBuild(force){
         label:(m.label||'Wheat'), rno:A.rno, serial:m.serial,
         qty:(m.kind==='fill'? m.fillTotal : (m.kind==='simple'? m.qty : m.nett)),
         unit:(m.kind==='simple'? (m.qtyUnit||'') : 'kg'), rate:m.rate, ts:m.ts||'', idx:mi,
-        rdate: (tvArr('sg_wrcpt_'+date).find(r=>Number(r.serial)===Number(m.serial))||{}).dateStr || date});
+        rdate:slip?.dateStr || date});
     });
-    /* नगद नाम खाते → creditor / staff को दिया हुआ payment */
-    (db.nagad||[]).forEach(n=>{
-      if(!n.name) return; const key=tvK(n.name);
-      const rec={date, amt:tvN(n.amount), cut:!!n.cut, ts:n.ts||'', mode:n.mode||'cash', item:n.item||'', items:n.item||'', label:(n.mode==='home'?'Home':''), qty:n.qty, unit:n.qtyUnit||'', rate:n.rate, final:true, rdate:date};
-      if(staffNames.has(key)){ (staffPaid[key]=staffPaid[key]||[]).push(rec); }
-      if(cred[key]) cred[key].paid.push(rec);
-      else if(!staffNames.has(key)){ const c=C(cred,n.name,n.address); if(c){ c.paid.push(rec); c.cats.pay=1; } }
-    });
+    db.nagad.forEach(n=>payments.push({date,n}));
     /* जमा नाम खाते → DEBTOR से मिला payment */
     (db.jama||[]).forEach(j=>{
       if(!j.name) return; const d=C(deb,j.name,j.address); if(!d) return;
@@ -162,13 +197,32 @@ function tvBuild(force){
     o.manual=true;
   }
 
+  // Resolve old alias-only payments after all bill owners (including uploads)
+  // are known. An exact owner always takes priority over an alias.
+  /* नगद नाम खाते → creditor / staff को दिया हुआ payment */
+  payments.forEach(({date,n})=>{
+    if(!n.name) return;
+    const name=tvK(n.name);
+    const key=tvK(n.partyKey) || (cred[name] ? name : aliasKeys.get(name)) || name;
+    const rec={date, amt:tvN(n.amount), cut:!!n.cut, ts:n.ts||'', mode:n.mode||'cash', item:n.item||'', items:n.item||'', label:(n.mode==='home'?'Home':''), qty:n.qty, unit:n.qtyUnit||'', rate:n.rate, final:true, rdate:date};
+    if(n.serialRef){ rec.serialRef=n.serialRef; rec.billDate=n.billDate||date; }
+    if(staffNames.has(key) && !n.serialRef && !n.partyKey){
+      (staffPaid[key]=staffPaid[key]||[]).push(rec);
+      return;
+    }
+    const c=C(cred,n.name,n.address,key);
+    if(c){ c.paid.push(rec); c.cats.pay=1; }
+  });
+
   const finish = (map)=>Object.values(map).map(o=>{
-    o.dueT  = o.due .filter(x=>!x.cut).reduce((a,x)=>a+x.amt,0);
-    o.paidT = o.paid.filter(x=>!x.cut).reduce((a,x)=>a+x.amt,0);
-    o.bal   = o.dueT - o.paidT;
-    o.openBills = o.due.filter(x=>!x.cut).length - o.paid.filter(x=>!x.cut).length;
-    if(o.openBills<0) o.openBills=0;
-    const al=tvAlias(o.key); if(al){ if(al.name) o.name=al.name; if(al.address!==undefined) o.address=al.address; }
+    const total=rows=>rows.reduce((a,x)=>a+(x.cut?0:tvPaise(x.amt)),0);
+    const billed=total(o.due), paid=total(o.paid);
+    o.dueT=billed/100;
+    o.paidT=paid/100;
+    o.bal=(billed-paid)/100;
+    if(map===cred) tvSettleCreditor(o);
+    else o.openBills=Math.max(0,o.due.filter(x=>!x.cut).length-o.paid.filter(x=>!x.cut).length);
+    const al=aliases[o.key]; if(al){ if(al.name) o.name=al.name; if(al.address!==undefined) o.address=al.address; }
     o.area  = tvArea(o.address);
     o.mob   = tvMob(o.key);
     o.last  = o.due.concat(o.paid).reduce((a,x)=>Math.max(a,tvDV(x.date)),0);
@@ -406,11 +460,15 @@ function tvFiltered(){
   if(TVS.chip==='give'||TVS.chip==='due') arr=arr.filter(x=>x.bal>0);
   if(TVS.chip==='limit'){ arr=arr.filter(x=>x.openBills>tvLimit(x.key) && x.bal>0); }
   if(TVS.chip==='d7'){
-    arr=arr.filter(x=>!x.isStaff).map(x=>{ const old=x.due.filter(d=>!d.cut&&d.final).map(d=>tvAge(d.date)).sort((a,b)=>b-a)[0]||0;
+    arr=arr.filter(x=>!x.isStaff).map(x=>{ const old=x.due.filter(d=>!d.cut&&d.final&&d.remaining>0).map(d=>tvAge(d.date)).sort((a,b)=>b-a)[0]||0;
       return Object.assign({},x,{aged:old}); }).filter(x=>x.aged>=7 && x.bal>0).sort((a,b)=>b.aged-a.aged);
   }
   if(TVS.area) arr=arr.filter(x=>x.area===TVS.area);
   return arr;
+}
+function tvCredPaidHTML(x){
+  const paid=x.paidT>0?'₹'+tvF(x.paidT):'—';
+  return paid+(x.bal<0?`<small>Advance ₹${tvF(-x.bal)}</small>`:'');
 }
 function tvRowsHTML(){
   const kind = TVS.view==='deb' ? 'deb' : 'cred';
@@ -434,7 +492,7 @@ function tvRowsHTML(){
         <span class="tvmb">${x.mob?'mob- '+tvE(x.mob):'<em>mob- —</em>'}${(x.call&&x.call!==x.mob)?' · 📞 '+tvE(x.call):''}</span>
         <span class="tvtags">${x.isStaff?'<span class="tg o">👷 Staff</span>':''}${(!x.isStaff&&x.cats&&x.cats.bag)?'<span class="tg o">🧺 Bora</span>':''}${(!x.isStaff&&x.cats&&x.cats.daal)?'<span class="tg o">🥣 Daal</span>':''}${(!x.isStaff&&x.cats&&x.cats.roast)?'<span class="tg o">🔥 Roast</span>':''}${x.openBills>0?`<span class="tg b">${x.openBills} receipt</span>`:''}${lim?`<span class="tg r">LIMIT ${tvLimit(x.key)}</span>`:''}${aged>=7?`<span class="tg o">${aged}d</span>`:''}</span></div>
       <div class="tvdue">${x.bal>0?'₹'+tvF(x.bal):'—'}${x.openBills>1?`<small>${x.openBills} receipt बाक़ी</small>`:''}</div>
-      <div class="tvpaid">${x.bal<0?'₹'+tvF(-x.bal):'—'}${x.bal<0?'<small>advance</small>':''}</div>
+      <div class="tvpaid">${kind==='cred'?tvCredPaidHTML(x):x.bal<0?'₹'+tvF(-x.bal)+'<small>advance</small>':'—'}</div>
     </div>`;
   }).join('') + `<div class="tvgt">Total Due <b>₹${tvF(arr.reduce((a,x)=>a+Math.max(0,x.bal),0))}</b> · दिया <b class="g">₹${tvF(arr.reduce((a,x)=>a+x.paidT,0))}</b></div>`;
 }
@@ -460,12 +518,13 @@ function tvProfile(){
   const paid=p.paid.slice().sort((a,b)=>tvDV(b.date)-tvDV(a.date));
   const dueHTML = due.length? due.map((d,di)=>`<div class="pfl ${d.cut?'cut':''}" ${d.src?`data-dueedit="${di}"`:''} title="बदलने के लिए 2-3 बार click करें">
       <div class="pfa">${(d.oldAmt!==null&&d.oldAmt!==undefined&&d.oldAmt!==d.amt)?`<span class="pfold">₹${tvF(d.oldAmt)}</span> `:''}₹${tvF(d.amt)}${d.final?'':' <em>?</em>'}</div>
-      <div class="pfs">${d.rno?`<span class="rn">R.No ${tvE(d.rno)}</span>`:''}${d.label?`<span class="lb">${tvE(d.label)}</span>`:''}${d.items?`<span class="lb">${tvE(d.items)}</span>`:''}
+      ${kind==='cred'&&!d.cut&&d.amt>0?`<div class="pfs"><span class="tm">Paid ₹${tvF(d.paidAmt)}</span><span class="${d.remaining?'lb':'tm'}">${d.remaining?'Due ₹'+tvF(d.remaining):'पूरा Paid'}</span></div>`:''}
+      <div class="pfs">${d.serial?`<span>माल #${tvE(d.serial)}</span>`:''}${d.rno?`<span class="rn">R.No ${tvE(d.rno)}</span>`:''}${d.label?`<span class="lb">${tvE(d.label)}</span>`:''}${d.items?`<span class="lb">${tvE(d.items)}</span>`:''}
         <span class="dt">📅 ${tvE(d.rdate||d.date)}</span>${d.qty?`<span class="qt">${tvF(d.qty)}${tvE(d.unit||'')}${d.rate?' × '+tvE(String(d.rate)):''}</span>`:''}${d.cut?'<span class="ct">✂ CUT</span>':''}${d.ets?`<span class="tm">✏️ ${tvE(d.ets)}${d.edate?' · 📅 '+tvE(d.edate):''}</span>`:''}</div>
     </div>`).join('') : `<div class="pfe">— कुछ नहीं —</div>`;
   const paidHTML = paid.length? paid.map(d=>`<div class="pfl ${d.cut?'cut':''}">
       <div class="pfa g">₹${tvF(d.amt)}</div>
-      <div class="pfs"><span class="dt">📅 ${tvE(d.date)}</span>${d.ts?`<span class="tm">🕐 ${tvE(d.ts)}</span>`:''}${d.mode?`<span class="lb">${tvE(d.mode)}</span>`:''}${d.item?`<span class="lb">${tvE(d.item)}</span>`:''}${d.cut?'<span class="ct">✂ CUT</span>':''}</div>
+      <div class="pfs">${d.serialRef?`<span class="rn">माल #${tvE(d.serialRef)} · ${tvE(d.billDate)}</span>`:''}<span class="dt">📅 ${tvE(d.date)}</span>${d.ts?`<span class="tm">🕐 ${tvE(d.ts)}</span>`:''}${d.mode?`<span class="lb">${tvE(d.mode)}</span>`:''}${d.item?`<span class="lb">${tvE(d.item)}</span>`:''}${d.cut?'<span class="ct">✂ CUT</span>':''}</div>
     </div>`).join('') : `<div class="pfe">— कुछ नहीं —</div>`;
   const payOn = TVS.payMode===key;
   return `<div class="tvhead">
@@ -476,9 +535,9 @@ function tvProfile(){
     </div>
     ${payOn?`<div class="tvpaybar">🔓 Paid mode ON — सिर्फ़ <b>${tvE(p.name)}</b> के लिए
       <button class="pb g" data-pay="${tvE(key)}">💵 Paid entry</button></div>`:''}
-    <div class="pfsum"><div class="r"><small>Total Due</small><b>₹${tvF(p.dueT!==undefined?p.dueT:0)}</b></div>
+    <div class="pfsum"><div class="r"><small>${kind==='cred'?'कुल बिल':'Total Due'}</small><b>₹${tvF(p.dueT!==undefined?p.dueT:0)}</b></div>
       <div class="g"><small>Total Paid</small><b>₹${tvF(p.paidT||0)}</b></div>
-      <div class="${p.bal>0?'r':'g'}"><small>Balance</small><b>₹${tvF(Math.abs(p.bal))}</b></div></div>
+      <div class="${p.bal>0?'r':'g'}"><small>${p.bal<0?'Advance':kind==='cred'?'Due':'Balance'}</small><b>₹${tvF(Math.abs(p.bal))}</b></div></div>
     <div class="pfgrid">
       <div class="pfcol"><div class="pfh r">💸 DUE</div>${dueHTML}</div>
       <div class="pfline"></div>
@@ -557,25 +616,43 @@ function tvPayEntry(key){
   const kind=(TVS.profile||{}).kind||'cred';
   const D=tvBuild();
   const p=(kind==='staff'?D.staff:kind==='deb'?D.deb:D.cred).find(x=>x.key===key); if(!p) return;
+  const bills=kind==='cred'?p.due.filter(d=>d.serial && d.remaining>0):[];
   const toWhere = kind==='deb' ? 'जमा नाम खाते' : 'नगद नाम खाते';
   popup({ title:'💵 '+tvE(p.name)+' — Paid',
     body:`<div class="pp-note">भरते ही सीधे notebook के <b>${toWhere}</b> में चला जाएगा 🪄<br>
         बाक़ी अभी: <b class="rr">₹${tvF(Math.max(0,p.bal))}</b></div>
+      ${bills.length?`<div class="f-row"><label>बिल</label><select id="tv-bill">
+        <option value="">पुराना बकाया पहले</option>
+        ${bills.map((d,i)=>`<option value="${i}">${tvE(d.date)} · माल #${tvE(d.serial)}${d.rno?' · R.No '+tvE(d.rno):''} · Due ₹${tvF(d.remaining)}</option>`).join('')}
+      </select></div>`:''}
       <div class="f-row"><label>Amount ₹</label><input type="number" id="tv-pa" inputmode="decimal" placeholder="0"></div>
-      ${kind==='deb'?`<div class="f-row"><label>Mode</label><select id="tv-pm"><option value="cash">💵 Cash</option><option value="online">🏦 A/C</option></select></div>`:''}
+      <div class="f-row"><label>Mode</label><select id="tv-pm"><option value="cash">${kind==='deb'?'Cash':'Mill'}</option><option value="online">A/C</option>${kind==='cred'?'<option value="home">Home</option>':''}</select></div>
       <div class="f-row"><label>नोट</label><input type="text" id="tv-pn" placeholder="(optional)"></div>`,
     foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="tv-ps">✓ Paid</button></div>`,
     onOpen(bk){
       const a=bk.querySelector('#tv-pa'); a.focus();
+      const select=bk.querySelector('#tv-bill');
+      select?.addEventListener('change',()=>{ a.value=bills[select.value]?.remaining ?? ''; });
       bk.querySelector('#tv-ps').addEventListener('click',(ev)=>{
-        if(ev.currentTarget.disabled) return; ev.currentTarget.disabled=true;   /* double-click guard */
-        const amt=tvN(a.value); if(amt<=0){ ev.currentTarget.disabled=false; toast('Amount भरें'); return; }
+        const btn=ev.currentTarget;
+        if(btn.disabled) return;
+        const amt=tvPaise(a.value)/100;
+        if(!(amt>0 && Number.isFinite(amt))){ toast('Amount भरें'); return; }
         const note=bk.querySelector('#tv-pn').value.trim();
-        if(kind==='deb'){
-          const md=bk.querySelector('#tv-pm').value;
-          tvPushNB('jama',{name:p.name,address:p.address||'',amount:amt,online:md==='online'?amt:0,item:note});
-        }else{
-          tvPushNB('nagad',{name:p.name,address:p.address||'',amount:amt,mode:'cash',item:note,serialRef:null});
+        const mode=bk.querySelector('#tv-pm').value;
+        const bill=bills[select?.value];
+        const current=(kind==='deb'?tvBuild().deb:tvBuild().cred).find(x=>x.key===key);
+        const activeBill=bill && current?.due.find(d=>d.date===bill.date && d.serial===bill.serial);
+        if(!current || current.bal!==p.bal || (bill && activeBill?.remaining!==bill.remaining)){
+          toast('बकाया बदल गया है। Paid दोबारा खोलें'); return;
+        }
+        const entry={name:p.name,address:p.address||'',amount:amt,item:note};
+        btn.disabled=true;
+        try{
+          if(kind==='deb') tvPushNB('jama',{...entry,online:mode==='online'?amt:0});
+          else tvPushNB('nagad',{...entry,mode,partyKey:p.key,serialRef:bill?.serial||null,billDate:bill?.date});
+        }catch(err){
+          btn.disabled=false; toast('Payment save नहीं हुआ। डिवाइस की जगह जाँचें।'); return;
         }
         if(typeof logChange==='function') logChange({sec:(kind==='deb'?'Debtors → जमा नाम खाते':'Creditors → नगद नाम खाते'),
           what:'Paid', name:p.name, old:Math.max(0,p.bal), neu:amt, note:note});
@@ -627,7 +704,7 @@ function tvDueLineEdit(di){
   popup({ title:'✏️ Due — Amount बदलें / काटें',
     body:`<div class="pp-note">📅 ${tvE(d.rdate||d.date)}${d.rno?' · R.No '+tvE(d.rno):''}<br>
         पहला amount <b>₹${tvF(base)}</b> — बदलेंगे तो पुराना <b>कट कर</b> दिखेगा + time stamp आएगा${tvStampDate()?'<br>⚠️ पिछली तारीख़ में काम हो रहा है — time के साथ <b>date</b> भी दिखेगी':''}</div>
-      <div class="f-row"><label>नया Amount ₹</label><input type="number" id="tv-de" inputmode="decimal" value="${Math.round(d.amt)}"></div>`,
+      <div class="f-row"><label>नया Amount ₹</label><input type="number" id="tv-de" inputmode="decimal" value="${tvPaise(d.amt)/100}"></div>`,
     foot:`<span></span><div style="display:flex;gap:8px;">
       <button class="pp-btn cancel" id="tv-dcut">${d.cut?'↩️ वापस लाएँ':'✂ काटें'}</button>
       <button class="pp-btn cancel" onclick="closePopup()">Cancel</button>
@@ -647,7 +724,9 @@ function tvDueLineEdit(di){
         btn.disabled=true;                                  /* double-click से दो बार save न हो */
         const o=S.get();
         if(o.tvAmtOld===undefined||o.tvAmtOld===null) o.tvAmtOld=base;
-        o.tvAmt=nw; stampIt(o); S.save();
+        if(d.manual) o.due=nw;
+        else o.tvAmt=nw;
+        stampIt(o); S.save();
         if(typeof logChange==='function') logChange({sec:(kind==='deb'?'Debtors':'Creditors'), what:'Due amount बदला', name:(TVS.profile||{}).key||'', old:d.amt, neu:nw, note:(o.tvEdate?('date '+o.tvEdate):'')});
         closePopup(); tvRefresh(); tvRender(); toast('✔ Due update — हर जगह बदल गया');
       });
@@ -704,7 +783,7 @@ function tvCatList(v){
   const rows = arr.length? arr.map((x,i)=>`<div class="tvrow ${x.bal>0?'owe':''}" data-open="${tvE(x.key)}" data-kind="cred">
       <div class="tvsr">${i+1}</div>
       <div class="tvnm"><b>${tvE(x.name)}</b>${x.address?`<i>(${tvE(x.address)})</i>`:''}<span class="tvmb">${x.mob?'mob- '+tvE(x.mob):'<em>mob- —</em>'}</span></div>
-      <div class="tvdue">${x.bal>0?'₹'+tvF(x.bal):'—'}</div><div class="tvpaid">${x.bal<0?'₹'+tvF(-x.bal):'—'}</div></div>`).join('')
+      <div class="tvdue">${x.bal>0?'₹'+tvF(x.bal):'—'}</div><div class="tvpaid">${tvCredPaidHTML(x)}</div></div>`).join('')
     : `<div class="tvempty">— माल आवत खाते में entry करें —</div>`;
   return tvHead(TV_TITLES[v],`
     ${TVS.mobMode?'<div class="tvmob">📱 Mobile Add मोड ON</div>':''}
@@ -813,9 +892,11 @@ function tvPushNB(section,rec){
   rec.ts=rec.ts||tvNowTS(); rec.cut=false; rec.fromTally=true;
   if(section==='jama' && !rec.rid) rec.rid='j'+Date.now()+Math.random().toString(36).slice(2,6);   /* WhatsApp receipt dedupe */
   db[section].push(rec);
-  tvSet(k,db);
-  try{ if(typeof DB!=='undefined' && typeof CUR_DATE!=='undefined' && CUR_DATE===d){ DB[section].push(rec); if(typeof renderAll==='function') renderAll(); } }catch(e){}
+  if(db.totals && typeof computeTotals==='function') db.totals=computeTotals(db);
+  localStorage.setItem(k,JSON.stringify(db));
   tvRefresh();
+  tvSyncMemDB(d,db);
+  if(section==='nagad') window.waPublishCust?.();
 }
 function tvPushNagad(name,address,amount,item){ tvPushNB('nagad',{name,address:address||'',amount:tvN(amount),mode:'cash',item:item||'',serialRef:null}); }
 function tvPushKharch(name,amount,extra){ tvPushNB('kharch',Object.assign({type:'mill',name,amount:tvN(amount)},extra||{})); }
@@ -1262,14 +1343,15 @@ function tvLedgerPrint(){
   const lines=rows.map((x,i)=>`<tr>
     <td>${i+1}</td><td><b>${tvE(x.name)}</b>${x.isStaff?' (Staff)':''}<small>${tvE(x.address||'')}</small></td>
     <td>${tvE(x.mob||'—')}</td><td>${tvE(x.call||'—')}</td>
-    <td class="money">${x.bal>0?tvF(x.bal):'—'}</td><td class="money">${x.bal<0?tvF(-x.bal):'—'}</td>
+    <td class="money">${x.bal>0?tvF(x.bal):'—'}</td><td class="money">${!debtors?tvCredPaidHTML(x):x.bal<0?tvF(-x.bal):'—'}</td>
   </tr>`).join('');
   const sum=sign=>tvF(rows.reduce((n,x)=>n+Math.max(0,sign*x.bal),0));
+  const paidTotal=tvF(rows.reduce((n,x)=>n+x.paidT,0));
   const html=`<table class="ledger">
     <colgroup><col style="width:6%"><col style="width:34%"><col style="width:16%"><col style="width:16%"><col style="width:14%"><col style="width:14%"></colgroup>
     <thead><tr><th colspan="6">SATYAM FOOD PRODUCT · ${debtors?'Debtors':'Creditors'} · ${tvToday()}</th></tr>
-    <tr><th>Sr</th><th>नाम / पता</th><th>WhatsApp</th><th>Mobile / Call</th><th class="money">Due ₹</th><th class="money">Advance ₹</th></tr></thead>
-    <tbody>${lines}<tr class="sum"><td colspan="4">Total · ${rows.length}</td><td class="money">${sum(1)}</td><td class="money">${sum(-1)}</td></tr></tbody></table>`;
+    <tr><th>Sr</th><th>नाम / पता</th><th>WhatsApp</th><th>Mobile / Call</th><th class="money">Due ₹</th><th class="money">${debtors?'Advance ₹':'Paid / Advance'}</th></tr></thead>
+    <tbody>${lines}<tr class="sum"><td colspan="4">Total · ${rows.length}</td><td class="money">${sum(1)}</td><td class="money">${debtors?sum(-1):`₹${paidTotal}<small>Advance ₹${sum(-1)}</small>`}</td></tr></tbody></table>`;
   printDocument(html,{landscape:false,paged:true});
 }
 function tvPrint(){

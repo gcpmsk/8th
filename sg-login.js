@@ -15,11 +15,14 @@
   }
   async function start(data) {
     submit.disabled=true;
+    error.style.display='none';
+    let signedIn=false;
     try {
       if(!await session(data)) {
         if(data) message('गलत Phone या Password!');
         return;
       }
+      signedIn=true;
       form.reset();
       // Preserve classic script order: load the Postgres snapshot before building any ledger.
       for (const src of document.getElementById('app-scripts').content.querySelectorAll('script')) {
@@ -28,8 +31,24 @@
           script.onload=resolve; script.onerror=reject; document.body.appendChild(script);
         });
       }
+      if(typeof window.sgStart!=='function') throw new Error('App initialization failed');
       window.sgStart();
-    } catch(err) { message(err.message || 'Login नहीं हुआ। कनेक्शन जाँचकर पेज reload करें।'); }
+    } catch(err) {
+      if(!signedIn) {
+        message(err.message || 'Login नहीं हुआ। कनेक्शन जाँचकर पेज reload करें।');
+        return;
+      }
+      // Never evaluate partially loaded classic scripts twice in one document.
+      console.error('App startup failed', err);
+      message('Login हो गया, लेकिन ऐप लोड नहीं हुआ। दोबारा खोलें।');
+      form.elements.phone.disabled=form.elements.password.disabled=true;
+      submit.type='button'; submit.textContent='ऐप दोबारा खोलें';
+      submit.onclick=()=>{
+        const url=new URL(location.href);
+        url.searchParams.set('refresh',Date.now());
+        location.replace(url.href);
+      };
+    }
     finally { submit.disabled=false; }
   }
   form.addEventListener('submit', e=>{

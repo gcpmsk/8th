@@ -252,8 +252,10 @@ Record Book → **🧾 Order Book** → तारीख़ list.
   | ⏰ **7Days End** | wheat receipt भरे 7+ दिन हो गये — **सबसे पुराना सबसे ऊपर** |
 * List: `Sr · नाम (पता)` + नीचे `mob- number`, ऊपर **Due / Paid** column
 * **Due** = बचे हुए receipt का total (एक से ज़्यादा हो तो `N receipt बाक़ी` badge)
-  *उदा.* महाजन ने 3 बार wheat दिया, 1 का payment हुआ → Due में **सिर्फ़ 2 receipt** का amount, Paid ख़ाली
-* **Paid** = advance (जितना ज़्यादा दे दिया)
+  *उदा.* महाजन ने 3 बार wheat दिया, 1 का पूरा payment हुआ → Due में **सिर्फ़ 2 receipt** का amount।
+* **Paid** = अब तक दिया हुआ कुल पैसा। बकाया से ज़्यादा दिया तो **Advance** अलग दिखता है।
+* नगद नाम खाते में माल आवत का Serial डालने पर उसी दिन के बिल का Paid / Due दिखता है। पुराना बिल चुकाने के लिए Creditors → Profile → Paid → Paid entry में तारीख़ और Serial से बिल चुनें। रकम बदलकर आंशिक भुगतान भी कर सकते हैं। बिना बिल चुने या चुने बिल से ज़्यादा देने पर पहले सबसे पुराना बकाया घटता है।
+* एक ही payment को दोबारा दर्ज न करें। दोनों रास्तों से एक ही नगद नाम entry बनती है। उसे edit, cut या restore करने से हिसाब फिर निकलता है। Mill से पैसा रोकड़ में घटता है; A/C और Home से सिर्फ़ creditor का बकाया घटता है।
 
 #### 🟩 Debtors (जिनसे हमें लेना है)
 Creditors जैसा ही, पर chips: 📋 **All** · 💰 **Due** · 📍 **Area** · 🚨 **Limit Cross**
