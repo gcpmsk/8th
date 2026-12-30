@@ -854,8 +854,8 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
     <div class="brand-title">SATYAM GOLD</div>
     <div class="brand-sub">PREMIUM &bull; TRUSTED &bull; PURE</div>
     <form id="login-form">
-      <div class="in-grp"><input type="tel" id="lg-phone" placeholder="📱 Phone Number" required></div>
-      <div class="in-grp"><input type="password" id="lg-pass" placeholder="🔒 Password" required></div>
+      <div class="in-grp"><input type="tel" id="lg-phone" name="phone" autocomplete="username" placeholder="📱 Phone Number" required></div>
+      <div class="in-grp"><input type="password" id="lg-pass" name="password" autocomplete="current-password" placeholder="🔒 Password" required></div>
       <button type="submit" class="login-go">LOGIN →</button>
       <div class="login-err" id="login-err">गलत Phone या Password!</div>
     </form>
@@ -867,6 +867,7 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
   <div class="home-head">
     <div class="home-title">SATYAM GOLD</div>
     <div class="home-tag">— DASHBOARD —</div>
+    <button type="button" class="back-btn" id="logout">Logout</button>
   </div>
   <div class="tile-grid">
     <button class="tile tile-1" data-go="notebook"><span class="t-ico">📔</span><span class="t-name">Notebook</span></button>
@@ -1012,7 +1013,9 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
 <div id="toast"></div>
 <div id="popups-root"></div>
 
+<template id="app-scripts">
 <script src="sg-sync.js"></script>
+<script src="sg-search.js"></script>
 <script src="app.js"></script>
 <script src="sbook.js"></script>
 <script src="orderbook.js"></script>
@@ -1021,5 +1024,7 @@ th.today-h{background:linear-gradient(135deg,#f39c12,#d35400)!important;}
 <script src="wa-admin.js"></script>
 <script src="call.js"></script>
 <script src="emergency.js"></script>
+</template>
+<script src="sg-login.js"></script>
 </body>
 </html>

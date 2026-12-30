@@ -7,14 +7,15 @@
    ===================================================================== */
 
 import { Client } from 'pg';
+import { hasSession } from '../_lib/session.js';
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
-  'Cache-Control': 'no-store',
-  'Access-Control-Allow-Origin': '*'
+  'Cache-Control': 'no-store'
 };
 
-export async function onRequestGet({ env }) {
+export async function onRequestGet({ request, env }) {
+  if (!await hasSession(request, env)) return new Response('{"ok":false}', {status:401, headers:JSON_HEADERS});
   const out = {
     ok: false,
     database_url_set: false,

@@ -203,7 +203,7 @@ function sbMaalLine(r){
     <div class="sb-sub"><i>${c.miss.length?c.miss.join(' + ')+' बाक़ी ⏳':'final बाक़ी ⏳'}</i>${c.isFill?' <b>FILL</b>':''}</div></span></div>`;
 }
 function sbMaalHTML(live){
-  const wh=loadArr(WRC_KEY(SB_DATE));
+  const wh=loadArr(WRC_KEY(SB_DATE)).filter(r=>!r.cancelled);
   const doneKeys=new Set();
   wh.forEach(r=>{ const k=((r.name||r.nameHi||'')+'|'+(r.serial??'')).toLowerCase(); doneKeys.add(k); });
   /* Wheat Slip वाले (print हो चुके) */
@@ -372,12 +372,14 @@ document.addEventListener('click',e=>{
 });
 
 /* ---------- print (A4 — notebook जैसा एक ही page) ---------- */
-function printSBook(){
+function printSBook(date=SB_DATE){
+  if(!requireVerified(date)) return;
+  sbSetDate(date);
   const host=document.createElement('div');
   host.innerHTML=`<div class="notebook sbook sbook-print">${sbookHTML(SB_DATE,false)}</div>`;
   printDocument(host.innerHTML,{landscape:true,stretch:true,grow:true});
 }
 (function(){
-  const wire=()=>{ const b=document.querySelector('#sb-print-btn'); if(b&&!b._w){ b._w=1; b.addEventListener('click',printSBook); } };
+  const wire=()=>{ const b=document.querySelector('#sb-print-btn'); if(b&&!b._w){ b._w=1; b.addEventListener('click',()=>printSBook()); } };
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',wire); else wire();
 })();

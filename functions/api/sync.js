@@ -11,14 +11,12 @@
    ===================================================================== */
 
 import { Client } from 'pg';
+import { hasSession } from '../_lib/session.js';
 import { RECEIPT_DDL, queueReceipt, sendQueued } from '../_lib/receipt.js';
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
-  'Cache-Control': 'no-store',
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Content-Type',
-  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS'
+  'Cache-Control': 'no-store'
 };
 
 const ok  = (o) => new Response(JSON.stringify({ ok: true,  ...o }), { headers: JSON_HEADERS });
@@ -53,6 +51,7 @@ export async function onRequestOptions() {
 
 /* ---------------------------- READ ---------------------------- */
 export async function onRequestGet({ request, env }) {
+  if (!await hasSession(request, env)) return bad('Login required', 401);
   let client;
   try {
     const u = new URL(request.url);
@@ -88,6 +87,7 @@ const ridTime = rid => { const m = /^j(\d{12,})/.exec(String(rid || '')); return
 const N = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return isFinite(n) ? n : 0; };
 
 export async function onRequestPost({ request, env, waitUntil }) {
+  if (!await hasSession(request, env)) return bad('Login required', 401);
   let client;
   try {
     const body = await request.json();

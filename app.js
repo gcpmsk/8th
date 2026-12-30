@@ -63,26 +63,13 @@ $('#nb-back').addEventListener('click',()=>{
   else go('home');
 });
 
-/* ---------- login ---------- */
-$('#login-form').addEventListener('submit',e=>{
-  e.preventDefault();
-  if($('#lg-phone').value==='9631816666' && $('#lg-pass').value==='Satyam'){
-    try{ sessionStorage.setItem('sg_login','1'); }catch(err){}
-    go(hashScreen()||'home');
-  }
-  else { $('#login-err').style.display='block'; setTimeout(()=>$('#login-err').style.display='none',2500); }
-});
-/* Receipt/Slip page से वापस आने पर सीधे उसी screen पर — दोबारा login नहीं */
 function hashScreen(){
   const h=(location.hash||'').replace('#','');
   if(h==='print') return 'printhome';
-  if(h && SCREENS[h]) return h;
+  if(h && h!=='login' && SCREENS[h]) return h;
   return '';
 }
-window.addEventListener('DOMContentLoaded',()=>{
-  let logged=false; try{ logged = sessionStorage.getItem('sg_login')==='1'; }catch(e){}
-  if(logged){ const t=hashScreen(); go(t||'home'); }
-});
+window.sgStart=()=>go(hashScreen()||'home');
 
 /* ---------- state / storage ---------- */
 const DATE = todayStr();
@@ -164,61 +151,6 @@ function logChange(o){
 function readChangeLog(){ try{ return JSON.parse(localStorage.getItem(CHG_KEY)||'[]'); }catch(e){ return []; } }
 window.logChange=logChange; window.readChangeLog=readChangeLog;
 
-/* =========================================================
-   🔎 PARTY SUGGEST — पूरे system का नाम+पता auto-fill
-========================================================= */
-function sgParties(){
-  const map={};
-  const add=(n,a,m)=>{ n=String(n||'').trim(); if(!n) return;
-    const k=n.toUpperCase().replace(/\s+/g,' ')+'|'+String(a||'').trim().toUpperCase();
-    if(!map[k]) map[k]={name:n,address:String(a||'').trim(),mob:m||''};
-    else if(!map[k].address && a) map[k].address=String(a).trim();
-    if(m && !map[k].mob) map[k].mob=m; };
-  try{
-    const man=JSON.parse(localStorage.getItem('sg_tv_manual')||'[]');
-    (Array.isArray(man)?man:[]).forEach(p=>add(p.name,p.address,p.mob));
-  }catch(e){}
-  for(let i=0;i<localStorage.length;i++){
-    const k=localStorage.key(i);
-    if(!k) continue;
-    try{
-      if(k.indexOf('sg_nb_')===0){ const db=JSON.parse(localStorage.getItem(k))||{};
-        ['jama','nagad','maal'].forEach(s=>(db[s]||[]).forEach(x=>add(x.name,x.address)));
-      } else if(k.indexOf('sg_arcpt_')===0 || k.indexOf('sg_wrcpt_')===0){
-        (JSON.parse(localStorage.getItem(k))||[]).forEach(r=>add(r.name||r.nameHi, r.address||r.addressHi));
-      } else if(k.indexOf('sg_tvup_')===0){
-        const p=JSON.parse(localStorage.getItem(k))||{}; add(p.name,p.address,p.mob);
-      }
-    }catch(e){}
-  }
-  try{ const mb=JSON.parse(localStorage.getItem('sg_mobiles')||'{}')||{};
-    Object.values(map).forEach(p=>{ const kk=p.name.toUpperCase().replace(/\s+/g,' '); if(mb[kk]) p.mob=p.mob||mb[kk]; });
-  }catch(e){}
-  return Object.values(map);
-}
-window.sgParties=sgParties;
-/* किसी भी name input पर suggestion box लगाओ */
-function sgSuggest(nameInp, addrInp){
-  if(!nameInp || nameInp.dataset.sgsug) return; nameInp.dataset.sgsug='1';
-  const box=document.createElement('div'); box.className='sg-sug';
-  nameInp.parentNode.style.position='relative';
-  nameInp.parentNode.appendChild(box);
-  const hide=()=>{ box.classList.remove('on'); box.innerHTML=''; };
-  nameInp.addEventListener('input',()=>{
-    const q=nameInp.value.trim().toUpperCase();
-    if(q.length<1){ hide(); return; }
-    const hits=sgParties().filter(p=>p.name.toUpperCase().includes(q)||String(p.address||'').toUpperCase().includes(q)).slice(0,8);
-    if(!hits.length){ hide(); return; }
-    box.innerHTML=hits.map((p,i)=>`<div class="sg-sug-i" data-i="${i}"><b>${esc(p.name)}</b>${p.address?`<i>(${esc(p.address)})</i>`:''}${p.mob?`<small>📱${esc(p.mob)}</small>`:''}</div>`).join('');
-    box.classList.add('on');
-    box.querySelectorAll('.sg-sug-i').forEach(el=>el.addEventListener('mousedown',ev=>{
-      ev.preventDefault(); const p=hits[+el.dataset.i];
-      nameInp.value=p.name; if(addrInp) addrInp.value=p.address||''; hide();
-    }));
-  });
-  nameInp.addEventListener('blur',()=>setTimeout(hide,180));
-}
-window.sgSuggest=sgSuggest;
 function editTag(r){ return r.edited? `<span class="ets">✎ ${r.ets}${r.edate?(' · '+r.edate):''}</span>`:''; }
 function migrate(db){ ['rokad','jama','maal','nagad','kharch','inhome','receipts'].forEach(k=>{ if(!Array.isArray(db[k])) db[k]=[]; });
   /* OUT HOME — अब एक से ज़्यादा entry (पुराना single number अपने आप list बन जाएगा) */
@@ -392,7 +324,6 @@ function openJama(editIdx=null){
     foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="jm-save">✓ Save</button></div>`,
     onOpen(bk){
       wireSeg(bk);
-      sgSuggest(bk.querySelector('#jm-name'), bk.querySelector('#jm-addr'));
       bk.querySelector('#jm-save').addEventListener('click',()=>{
         const sv=bk.querySelector('#jm-save'); if(sv.disabled) return;   /* double-click guard */
         const name=bk.querySelector('#jm-name').value.trim(), amt=parseFloat(bk.querySelector('#jm-amt').value)||0;
@@ -512,7 +443,6 @@ function openMaalSimple(subKey,editIdx=null){
         const c=g('ms-qty-lbl');  if(c) c.textContent=qm.label; };
       if(S.opts) g('ms-opt').addEventListener('change',updUnit);
       updUnit();
-      sgSuggest(g('ms-name'), g('ms-addr'));   /* नाम लिखते ही search suggestion — जमा नाम खाते जैसा */
       g('ms-qty').addEventListener('input',upd); g('ms-rate').addEventListener('input',upd);
       g('ms-qty').focus();
       g('ms-save').addEventListener('click',()=>{
@@ -577,7 +507,6 @@ function openMaal(editIdx=null, subKey='plain'){
         g('ml-fill-fields').style.display = curKind==='fill'?'block':'none';
         g('ml-pic-row').style.display = curKind==='fill'?'none':'flex';
       });
-      sgSuggest(g('ml-name'), g('ml-addr'));   /* नाम लिखते ही search suggestion — जमा नाम खाते जैसा */
       const autoNett=()=>{ const gr=parseFloat(g('ml-gross').value), tr=parseFloat(g('ml-tare').value); if(!isNaN(gr)&&!isNaN(tr)&&g('ml-nett').value==='') g('ml-nett').value=(gr-tr); };
       g('ml-gross').addEventListener('change',autoNett); g('ml-tare').addEventListener('change',autoNett);
       const parseWeights=()=>g('ml-weights').value.split(/[,\s]+/).map(x=>parseFloat(x)).filter(x=>!isNaN(x)&&x>0);
@@ -624,7 +553,6 @@ function openNagad(editIdx=null){
     foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="ng-save">✓ Save</button></div>`,
     onOpen(bk){
       wireSeg(bk);
-      sgSuggest(bk.querySelector('#ng-name'), bk.querySelector('#ng-addr'));
       bk.querySelector('#ng-serial').addEventListener('input',()=>{
         const sn=parseInt(bk.querySelector('#ng-serial').value);
         const m=DB.maal.find(x=>x.serial===sn);
@@ -1387,7 +1315,24 @@ function printOverrideCSS(landscape,overlay){
   ${hide}
   #pstage{overflow:hidden;page-break-after:avoid;break-after:avoid;page-break-inside:avoid;break-inside:avoid;}
   #pw{transform-origin:top left;display:block;}
-  #pw{min-height:0;}
+  #pw{min-height:0;overflow-wrap:anywhere;}
+  #pw *{animation:none!important;transition:none!important;}
+  #pw .nb-page,#pw .nb-col-stack,#pw .nb-col{min-width:0!important;}
+  #pw .nb-col-title .head-amt{position:static;transform:none;display:block;}
+  #pw .maal-entry .m-line,#pw .total-block .t-row{flex-wrap:wrap;gap:2px 6px;}
+  #pw .maal-entry .m-cell,#pw .total-block span,#pw .hw-entry .ets{white-space:normal;}
+  #pw .sbook .sb-amt,#pw .sbook .sb-circle{white-space:normal;max-width:45%;}
+  #pstage.paged{overflow:visible;break-inside:auto;break-after:auto;width:100%;}
+  #pstage.paged #pw{width:100%;transform:none;}
+  #pw .ledger{width:100%;table-layout:fixed;border-collapse:collapse;font:12px/1.4 'Poppins','Noto Sans Devanagari',sans-serif;color:#182536;}
+  #pw .ledger th,#pw .ledger td{padding:5px;border:1px solid #9ba6b2;text-align:left;vertical-align:top;}
+  #pw .ledger tr{break-inside:avoid;page-break-inside:avoid;}
+  #pw .ledger thead{display:table-header-group;background:#edf2f6;}
+  #pw .ledger thead tr:first-child th{text-align:center;font-size:14px;}
+  #pw .ledger .money{text-align:right;}
+  #pw .ledger small{display:block;font-size:11px;}
+  #pw .ledger .sum{font-weight:bold;background:#edf2f6;}
+  @media print{html,body{height:auto!important;min-height:0!important;}}
   #pw .notebook{box-shadow:none!important;animation:none!important;min-height:100%!important;
     flex-direction:row!important;border:1.5px solid #444;border-radius:0;background:#fff;display:flex;}
   #pw .nb-page{width:50%!important;padding:8px 10px 12px!important;background:#fff!important;box-shadow:none!important;border-radius:0!important;}
@@ -1432,7 +1377,7 @@ function printOverrideCSS(landscape,overlay){
 const IS_IOS   = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && 'ontouchend' in document);
 const IS_TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints||0) > 0;
 
-function printDocHTML(innerHTML,landscape){
+function printDocHTML(innerHTML,landscape,paged){
   return `<!DOCTYPE html><html lang="hi"><head><meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>SATYAM GOLD — Print</title>
@@ -1447,62 +1392,38 @@ function printDocHTML(innerHTML,landscape){
       @media print{ .pbar{display:none!important;} body{padding-top:0!important;} }
     </style></head><body>
     <div class="pbar"><button class="go" onclick="window.print()">🖨️ Print</button><button class="cl" onclick="window.close()">✖ बंद करें</button></div>
-    <div id="pstage"><div id="pw">${innerHTML}</div></div></body></html>`;
+    <div id="pstage" class="${paged?'paged':''}"><div id="pw">${innerHTML}</div></div></body></html>`;
 }
 
-/* mm-आधारित नाप — असली A4 page में जितना आता है उतना ही scale, इसलिए हमेशा 1 ही page */
+// Measure the actual wrapping at each candidate width. No minimum scale: even a
+// long day must fit; leave a little room for print rounding and font metrics.
 function sgFitDoc(doc,landscape,stretch,grow){
-  try{
-    if(grow===undefined) grow = !!window.SG_GROW;
-    const pw=doc.getElementById('pw'), st=doc.getElementById('pstage');
-    if(!pw||!st) return;
-    const probe=doc.createElement('div');
-    probe.style.cssText='position:absolute;left:-9999px;top:0;width:100mm;height:10mm;';
-    doc.body.appendChild(probe);
-    let pxmm=probe.offsetWidth/100;
-    probe.parentNode.removeChild(probe);
-    if(!pxmm||!isFinite(pxmm)||pxmm<=0) pxmm=96/25.4;
-    const M=5;                                        // @page margin (mm)
-    const availW=((landscape?297:210)-2*M)*pxmm;
-    const availH=((landscape?210:297)-2*M)*pxmm;
-    pw.style.transform='none';
-    pw.style.minHeight='0px';
-    pw.style.width = stretch ? (availW+'px') : 'max-content';
-    const mh=()=>Math.max(pw.scrollHeight, Math.ceil(pw.getBoundingClientRect().height), 1);
-    const mw=()=>Math.max(pw.scrollWidth,  Math.ceil(pw.getBoundingClientRect().width),  1);
-    let w=mw(), h=mh();
-    let sc=Math.min(availW/w, availH/h);
-    if(!grow){ sc=Math.min(1,sc); }
-    else{
-      /* grow mode — entry कम हों तो content ZOOM होकर पूरा A4 page भरेगा
-         (layout width छोटी रखो और scale बड़ा करो → PDF में सब बड़ा दिखेगा),
-         entry ज्यादा हों तो सिकुड़ कर हमेशा एक ही page में fit रहेगा */
-      const MAXK=2.6;
-      let k=Math.max(0.2, Math.min(MAXK, availH/h));
-      for(let it=0; it<7; it++){
-        pw.style.width=(availW/k)+'px';
-        const hh=mh();
-        let nk=Math.max(0.2, Math.min(MAXK, availH/hh));
-        if(Math.abs(nk-k) <= 0.01){ k=nk; break; }
-        k = k + (nk-k)*0.7;      /* damped — oscillation न हो */
-      }
-      pw.style.width=(availW/k)+'px';
-      const hFin=mh();
-      k=Math.max(0.2, Math.min(k, availH/hFin, MAXK));
-      /* बची हुई खाली जगह भर दो, ताकि page आधा-खाली न दिखे */
-      if(hFin*k < availH*0.99) pw.style.minHeight=Math.floor(availH/k)+'px';
-      sc=k;
-      h=mh();
+  const pw=doc.getElementById('pw'), st=doc.getElementById('pstage');
+  if(!pw || !st || st.classList.contains('paged')) return;
+  const width=Math.floor(((landscape?297:210)-11)*96/25.4);
+  const height=Math.floor(((landscape?210:297)-11)*96/25.4);
+  pw.style.transform='none';
+  const measure=k=>{
+    pw.style.width=stretch ? Math.floor(width/k)+'px' : 'max-content';
+    return Math.min(width/(pw.scrollWidth+1),height/(pw.scrollHeight+1));
+  };
+  let scale=1;
+  if(grow && stretch){
+    let low=0, high=pw.querySelector('.notebook')?1.65:2.3;
+    for(let i=0;i<12;i++){
+      const mid=(low+high)/2;
+      if(measure(mid)>=mid*0.995) low=mid; else high=mid;
     }
-    pw.style.transformOrigin='top left';
-    pw.style.transform='scale('+sc+')';
-    st.style.width=Math.ceil(availW)+'px';
-    st.style.height=Math.ceil(Math.min(h*sc,availH))+'px';
-  }catch(err){}
+    scale=low || high;
+  }
+  scale=Math.min(scale,measure(scale));
+  pw.style.transform=`scale(${scale})`;
+  st.style.width=width+'px';
+  st.style.height=Math.ceil((pw.scrollHeight+1)*scale)+'px';
 }
 
 /* Popup block होने पर — इसी page पर overlay बना कर print (Android fallback) */
-function printViaOverlay(innerHTML,landscape,stretch){
+function printViaOverlay(innerHTML,landscape,stretch,grow,paged){
   const oldO=document.getElementById('sg-print-overlay'); if(oldO) oldO.remove();
   const oldS=document.getElementById('sg-print-ovcss');   if(oldS) oldS.remove();
   const st=document.createElement('style'); st.id='sg-print-ovcss';
@@ -1514,12 +1435,14 @@ function printViaOverlay(innerHTML,landscape,stretch){
   document.head.appendChild(st);
   const ov=document.createElement('div'); ov.id='sg-print-overlay';
   ov.innerHTML=`<div class="pbar"><button class="go">🖨️ Print</button><button class="cl">✖ बंद करें</button></div>
-    <div id="pstage"><div id="pw">${innerHTML}</div></div>`;
+    <div id="pstage" class="${paged?'paged':''}"><div id="pw">${innerHTML}</div></div>`;
   document.body.appendChild(ov);
-  const close=()=>{ ov.remove(); st.remove(); };
+  const fit=()=>sgFitDoc(document,landscape,stretch,grow);
+  window.addEventListener('beforeprint',fit);
+  const close=()=>{ window.removeEventListener('beforeprint',fit); ov.remove(); st.remove(); };
   ov.querySelector('.cl').addEventListener('click',close);
-  ov.querySelector('.go').addEventListener('click',()=>{ sgFitDoc(document,landscape,stretch); setTimeout(()=>window.print(),60); });
-  setTimeout(()=>{ sgFitDoc(document,landscape,stretch); setTimeout(()=>{ try{ window.print(); }catch(e){} },120); },320);
+  ov.querySelector('.go').addEventListener('click',()=>{ fit(); setTimeout(()=>window.print(),60); });
+  Promise.resolve(document.fonts?.ready).then(()=>{ if(ov.isConnected){ fit(); window.print(); } });
 }
 
 /* भरोसेमंद Print —
@@ -1530,20 +1453,25 @@ function printDocument(innerHTML,opt){
   opt = opt || {};
   const landscape = opt.landscape !== false;
   const stretch   = opt.stretch   !== false;
-  window.SG_GROW = !!opt.grow;      // true → छोटा content भी पूरा page में बड़ा होकर fit होगा
-  const html      = printDocHTML(innerHTML,landscape);
+  const {grow=false,paged=false}=opt;
+  const html=printDocHTML(innerHTML,landscape,paged);
+  const prepare=doc=>{
+    const fit=()=>sgFitDoc(doc,landscape,stretch,grow);
+    doc.defaultView.addEventListener('beforeprint',fit);
+    fit();
+  };
   toast('🖨️ Print तैयार हो रहा है…');
 
   if(IS_TOUCH || IS_IOS){
     let w=null; try{ w=window.open('','_blank'); }catch(e){}
     if(w && w.document){
       w.document.open(); w.document.write(html); w.document.close();
-      const run=()=>{ sgFitDoc(w.document,landscape,stretch); try{ w.focus(); w.print(); }catch(e){} };
+      const run=()=>{ prepare(w.document); try{ w.focus(); w.print(); }catch(e){} };
       const f=(w.document.fonts&&w.document.fonts.ready)?w.document.fonts.ready:Promise.resolve();
       f.catch(()=>{}).then(()=>setTimeout(run,600));
       return;
     }
-    return printViaOverlay(innerHTML,landscape,stretch);
+    return printViaOverlay(innerHTML,landscape,stretch,grow,paged);
   }
 
   const old=document.getElementById('sg-print-frame'); if(old) old.remove();
@@ -1554,12 +1482,12 @@ function printDocument(innerHTML,opt){
   const doc=fr.contentDocument||fr.contentWindow.document;
   doc.open(); doc.write(html); doc.close();
   const fire=()=>{
-    sgFitDoc(doc,landscape,stretch);
+    prepare(doc);
     let done=false;
-    const cleanup=()=>{ if(done)return; done=true; setTimeout(()=>{ const f=document.getElementById('sg-print-frame'); if(f) f.remove(); },1000); };
+    const cleanup=()=>{ if(done)return; done=true; setTimeout(()=>{ fr.remove(); },1000); };
     try{ fr.contentWindow.addEventListener('afterprint',cleanup); }catch(err){}
     try{ fr.contentWindow.focus(); fr.contentWindow.print(); }
-    catch(err){ cleanup(); return printViaOverlay(innerHTML,landscape,stretch); }
+    catch(err){ cleanup(); return printViaOverlay(innerHTML,landscape,stretch,grow,paged); }
     setTimeout(cleanup,120000);
   };
   const start=()=>{
@@ -1758,11 +1686,7 @@ $('#rec-print').addEventListener('click',()=>{
   if(recMode==='pr'){ printDocument(printRecordHTML(d),{landscape:false,stretch:true,grow:true}); return; }
   if(recMode==='ob'){ printDocument(orderBookPrintHTML(d,true),{landscape:false,stretch:true,grow:true}); return; }
   if(recMode==='att'){ printAttendance(d); return; }
-  if(recMode==='sb' && typeof sbookHTML==='function'){
-    if(typeof sbSetDate==='function') sbSetDate(d);
-    printDocument(`<div class="notebook sbook sbook-print">${sbookHTML(d,false)}</div>`,{landscape:true,stretch:true,grow:true});
-    return;
-  }
+  if(recMode==='sb'){ printSBook(d); return; }
   const db=loadDB('sg_nb_',d)||blank();
   db.totals=computeTotals(db);
   printNotebook(db,d,true);
@@ -1933,6 +1857,14 @@ function loadArr(k){ try{ return JSON.parse(localStorage.getItem(k))||[]; }catch
 function phEmpty(ico,txt){ return `<div class="ph-empty"><span class="big">${ico}</span>${txt}</div>`; }
 function n2(v){ const n=parseFloat(v); return isNaN(n)? '0.00' : n.toFixed(2); }
 
+function verifyBox(r,i,kind){
+    const box = r.cancelled
+      ? `<div class="vbox cancel" title="Cancel हुआ">✖</div>`
+      : (r.verified
+        ? `<div class="vbox done" data-vdone="${i}" data-vby="${esc(r.vBy||'')}" data-vts="${esc(r.vts||'')}" title="3 बार click करें — किसने लिया दिखेगा">✔<span class="vts">${esc(r.vts||'')}</span></div>`
+        : `<div class="vbox" data-vbox="${i}" data-kind="${kind}" title="Verify करने के लिए click करें">☐</div>`);
+  return box;
+}
 function renderPrintHome(){
   const d=DATE;
   $('#ph-date').textContent=d;
@@ -1944,11 +1876,7 @@ function renderPrintHome(){
   $('#ph-rcpt-list').innerHTML = rc.length ? rc.map((r,i)=>{
     const nm=r.nameHi||r.name||'—', ad=r.addressHi||r.address||'';
     const chips=(r.items||[]).map(it=>`<span class="ph-chip">${esc(it.name||'Item')} — ${esc(String(it.qty||'0'))}</span>`).join('');
-    const box = r.cancelled
-      ? `<div class="vbox cancel" title="Cancel हुआ">✖</div>`
-      : (r.verified
-        ? `<div class="vbox done" data-vdone="${i}" data-vby="${esc(r.vBy||'')}" data-vts="${esc(r.vts||'')}" title="3 बार click करें — किसने लिया दिखेगा">✔<span class="vts">${esc(r.vts||'')}</span></div>`
-        : `<div class="vbox" data-vbox="${i}" title="Verify करने के लिए click करें">☐</div>`);
+    const box=verifyBox(r,i,'atta');
     const cls = (r.cancelled?' ph-cut':'') + (r.rateEdited?' ph-red':'');
     return `<div class="ph-row${cls}">
       ${box}
@@ -1965,11 +1893,13 @@ function renderPrintHome(){
   /* ---- Wheat Details : Sr. No | नाम (पता) | Total बोरा + Rate | 👁 ---- */
   $('#ph-wheat-list').innerHTML = wh.length ? wh.map((r,i)=>{
     const nm=r.nameHi||r.name||'—', ad=r.addressHi||r.address||'';
-    return `<div class="ph-row">
-      <span class="ph-sr" style="background:linear-gradient(135deg,#f39c12,#d35400);">${esc(String(r.serial||r.no||(i+1)))}</span>
+    const cancelTag=r.cancelled?'<span class="ph-tag">✖ Cancel</span>':'';
+    return `<div class="ph-row${r.cancelled?' ph-cut':''}">
+      <span class="ph-sr" style="background:linear-gradient(135deg,#f39c12,#d35400);">${esc(String(r.no||r.serial||(i+1)))}</span>
       <div class="ph-info">
-        <div class="ph-name">${esc(nm)}${ad?` <small>(${esc(ad)})</small>`:''}</div>
+        <div class="ph-name">${esc(nm)}${ad?` <small>(${esc(ad)})</small>`:''}${cancelTag}</div>
         <div class="ph-part">
+          ${r.serial?`<span class="ph-chip">माल #${esc(String(r.serial))}</span>`:''}
           <span class="ph-chip gold">Total बोरा — ${esc(String(r.bags||'0'))}</span>
           <span class="ph-chip gold">RATE — ${esc(n2(r.rate))}</span>
           <span class="ph-chip">${r.mode==='fill'?'📦 FILL':'⚖️ RST'}</span>
@@ -2098,7 +2028,7 @@ function pendingVerify(list){ return (list||arcList()).filter(r=>!r.verified && 
 /* box click → serial confirm */
 document.addEventListener('click',e=>{
   const b=e.target.closest('.vbox[data-vbox]'); if(!b) return;
-  const i=+b.dataset.vbox; askSerialThenOptions(i);
+  const i=+b.dataset.vbox; askSerialThenOptions(i,b.dataset.kind);
 });
 /* ✔ verified box → 3 बार click → \"Verify किसने लिया\" नाम दिखे; screen पर कहीं touch → हट जाए */
 (function(){
@@ -2131,31 +2061,54 @@ document.addEventListener('click',e=>{
   window.addEventListener('scroll',hideWhoTip,{passive:true});
 })();
 
-function askSerialThenOptions(i){
-  const list=arcList(), r=list[i]; if(!r) return;
+/* सिर्फ़ Atta Receipt का Verify — Wheat Slip का verification नहीं होता */
+function verificationItems(date){
+  const list=loadArr(ARC_KEY(date));
+  return list.map((r,i)=>({r,i,kind:'atta',no:r.no||(i+1)})).filter(x=>!x.r.cancelled && !x.r.verified);
+}
+function requireVerified(date){
+  const pending=verificationItems(date);
+  if(!pending.length) return true;
+  popup({title:'पहले Verify करें — '+esc(date),
+    body:`<div class="pp-note">${pending.length} Atta रसीद बाकी हैं। सभी Atta रसीदें Verify करने के बाद ही S.Book Print होगा। रसीद चुनें:</div>
+      ${pending.map(({no,r},j)=>`<button class="pp-btn" style="width:100%;margin:4px 0" data-pending="${j}">Atta #${esc(String(no))} · ${esc(r.name||r.nameHi||'—')}</button>`).join('')}`,
+    foot:'<button class="pp-btn cancel" onclick="closePopup()">बंद करें</button>',
+    onOpen(bk){ bk.querySelectorAll('[data-pending]').forEach(el=>el.onclick=()=>{
+      const {i}=pending[+el.dataset.pending]; closePopup(); askSerialThenOptions(i,'atta',date);
+    }); }
+  });
+  return false;
+}
+function askSerialThenOptions(i,kind='atta',date=DATE){
+  if(kind!=='atta') return;
+  const key=ARC_KEY(date);
+  const r=loadArr(key)[i]; if(!r || r.cancelled || r.verified) return;
+  const no=String(r.no||(i+1)).trim();
+  const expected=JSON.stringify(r);
   popup({
-    title:'🔐 Receipt Verify — Serial No डालें',
-    body:`<div class="pp-note">इस line का Receipt Serial No भरें — तभी options खुलेंगे<br>
-        <small>नाम: <b>${esc(r.nameHi||r.name||'-')}</b> · तारीख़: <b>${esc(r.dateStr||r.date||'')}</b></small></div>
-      <div class="f-row"><label>Enter Receipt Serial No</label><input type="number" id="vs-no" inputmode="numeric" placeholder="Receipt का Serial No" autocomplete="off"></div>
-      <div id="vs-err" style="display:none;color:#c0392b;font-weight:800;font-size:13px;margin-top:4px;"></div>`,
-    foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="vs-go">आगे बढ़ें →</button></div>`,
+    title:'Atta Receipt Verify — SI No डालें',
+    body:`<div class="pp-note">${esc(r.nameHi||r.name||'-')} · ${esc(date)}<br>रसीद पर लिखा SI No भरें।</div>
+      <div class="f-row"><label>Receipt SI No</label><input id="vs-no" autocomplete="off"></div>
+      <div id="vs-err" style="color:#c0392b;font-weight:800;"></div>`,
+    foot:`<button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="vs-go">आगे बढ़ें</button>`,
     onOpen(bk){
       const inp=bk.querySelector('#vs-no'); inp.focus();
-      const err=m=>{ const d=bk.querySelector('#vs-err'); d.style.display='block'; d.textContent=m; };
-      const go=()=>{
-        const v=parseInt(inp.value);
-        if(!v){ err('❌ Serial No भरें'); return; }
-        if(v!==parseInt(r.no)){ err('❌ गलत Serial No — दोबारा receipt देख कर भरें'); return; }
-        if((r.date||'')!==DATE){ err('❌ यह receipt आज की तारीख़ का नहीं है — verify नहीं होगा'); return; }
-        closePopup(); openVerifyOptions(i);
+      const next=()=>{
+        const value=inp.value.trim();
+        const normalize=v=>v.replace(/^0+(?=\d)/,'');
+        if(!value || normalize(value)!==normalize(no)){
+          bk.querySelector('#vs-err').textContent='गलत SI No — रसीद देख कर भरें'; return;
+        }
+        closePopup();
+        if(kind==='atta' && date===DATE) openVerifyOptions(i,expected);
+        else openVerifyWho(i,key,expected);
       };
-      bk.querySelector('#vs-go').addEventListener('click',go);
-      inp.addEventListener('keydown',ev=>{ if(ev.key==='Enter') go(); });
+      bk.querySelector('#vs-go').onclick=next;
+      inp.onkeydown=e=>{if(e.key==='Enter') next();};
     }
   });
 }
-function openVerifyOptions(i){
+function openVerifyOptions(i,expected){
   const r=arcList()[i]; if(!r) return;
   popup({
     title:'✅ Receipt #'+esc(String(r.no))+' — क्या करना है?',
@@ -2166,14 +2119,14 @@ function openVerifyOptions(i){
       </div>`,
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">बंद करें</button>`,
     onOpen(bk){
-      bk.querySelector('#vo-verify').addEventListener('click',()=>{ closePopup(); openVerifyWho(i); });
+      bk.querySelector('#vo-verify').addEventListener('click',()=>{ closePopup(); openVerifyWho(i,ARC_KEY(DATE),expected); });
       bk.querySelector('#vo-edit').addEventListener('click',()=>{ closePopup(); openRcptEdit(i); });
       bk.querySelector('#vo-cancel').addEventListener('click',()=>{ closePopup(); openRcptCancel(i); });
     }
   });
 }
 const V_WHO=[{k:'our_driver',n:'1. हमारा Driver'},{k:'dukaandaar',n:'2. दुकानदार'},{k:'our_erik',n:'3. हमारा E-Rikshaw'},{k:'vishnu',n:'4. विष्णु'}];
-function openVerifyWho(i){
+function openVerifyWho(i,key,expected){
   popup({
     title:'✅ किसको signature करा कर दिया?',
     body:`<div class="chip-grid">${V_WHO.map(w=>`<div class="chip" data-who="${w.k}" data-n="${w.n}">${w.n}</div>`).join('')}</div>
@@ -2181,9 +2134,15 @@ function openVerifyWho(i){
     foot:`<span></span><button class="pp-btn cancel" onclick="closePopup()">Cancel</button>`,
     onOpen(bk){
       bk.querySelectorAll('.chip').forEach(c=>c.addEventListener('click',()=>{
-        const list=arcList(), r=list[i]; if(!r) return;
+        const list=loadArr(key), r=list[i];
+        if(!r || JSON.stringify(r)!==expected){ closePopup(); toast('रसीद बदल गई है। दोबारा जाँचें।'); return; }
         r.verified=true; r.vBy=c.dataset.n; r.vts=nowTS(); r.vdate=DATE;
-        saveArc(list); closePopup(); renderPrintHome(); toast('✔ Verify हो गया — '+c.dataset.n+' ('+r.vts+')');
+        try{ localStorage.setItem(key,JSON.stringify(list)); }
+        catch(err){ toast('Verify save नहीं हुआ। दोबारा कोशिश करें।'); return; }
+        closePopup(); renderPrintHome();
+        if($('#sbook-screen').classList.contains('active')) renderSBook();
+        if($('#recordview-screen')?.classList.contains('active')) showRecordView();
+        toast('✔ Verify हो गया — '+c.dataset.n+' ('+r.vts+')');
       }));
     }
   });
@@ -2335,7 +2294,7 @@ function printRecordHTML(d){
       <td style="text-align:center;">${n2(r.totalWt||r.net)}</td>
       <td style="text-align:center;">${n2(r.rate)}</td>
       <td style="text-align:right;"><b>${n2(r.finalPay)}</b></td>
-      <td style="text-align:center;font-size:10px;">${r.mode==='fill'?'FILL':'RST'}</td></tr>`).join('')
+      <td style="text-align:center;font-size:10px;">${r.mode==='fill'?'FILL':'RST'}${r.cancelled?'<br>Cancel':''}</td></tr>`).join('')
     : '<tr><td colspan="7" style="text-align:center;">— कोई Wheat Slip नहीं —</td></tr>';
   const rcT=rc.filter(r=>!r.cancelled).reduce((a,r)=>a+(parseFloat(r.total)||0),0);
   const whT=wh.reduce((a,r)=>a+(parseFloat(r.finalPay)||0),0);

@@ -191,6 +191,8 @@ function tvBuild(force){
   }).sort((a,b)=>a.name.localeCompare(b.name));
 
   TV_CACHE={cred:finish(cred), deb:finish(deb), staff};
+  const calls=tvJSON(TV_CMOB,{})||{};
+  for(const rows of Object.values(TV_CACHE)) for(const x of rows) x.call=calls[x.key]||x.mob;
   return TV_CACHE;
 }
 function tvRefresh(){ TV_CACHE=null; }
@@ -275,7 +277,13 @@ function tvWire(el){
 }
 function tvRenderRowsOnly(){
   const box=document.getElementById('tv-rows'); if(!box){ tvRender(); return; }
+  if(!['deb','cred'].includes(TVS.view)){
+    const input=document.getElementById('tv-search'), pos=input.selectionStart;
+    tvRender(); const next=document.getElementById('tv-search');
+    next.focus(); next.setSelectionRange(pos,pos); return;
+  }
   box.innerHTML=tvRowsHTML();
+  box.querySelector('[data-chip=area]')?.addEventListener('click',()=>{TVS.area=''; tvRenderRowsOnly();});
   box.querySelectorAll('[data-open]').forEach(x=>tvRowTaps(x));
   box.querySelectorAll('[data-area]').forEach(x=>x.addEventListener('click',()=>{ TVS.area=x.dataset.area; tvRenderRowsOnly(); }));
 }
@@ -375,7 +383,7 @@ function tvList(kind){
   const D=tvBuild(); const arr=kind==='cred'?D.cred:D.deb;
   return tvHead(kind==='cred'?TV_TITLES.cred:TV_TITLES.deb,`
     ${TVS.mobMode?'<div class="tvmob">📱 Mobile Add मोड ON — किसी नाम पर click कर के number भरें</div>':''}
-    <div class="tvsearch"><span>🔍</span><input id="tv-search" placeholder="नाम लिखें — कुछ अक्षर काफ़ी हैं..."></div>
+    <div class="tvsearch"><span>🔍</span><input id="tv-search" placeholder="नाम, पता, Area या नंबर खोजें"></div>
     <div class="tvchips">${chips}</div>
     <div class="tvcolh"><span class="cn">Sr · नाम (पता)</span><span class="cd">Due</span><span class="cp">Paid</span></div>`,
     `<button class="tvbtn add" id="tv-addparty">➕ नया ${kind==='cred'?'Creditor':'Debtor'}</button>`)
@@ -386,11 +394,15 @@ function tvCredAll(D){
   const st=(D.staff||[]).map(s=>Object.assign({},s,{isStaff:true, paidT:s.dueT, cats:{staff:1}}));
   return D.cred.concat(st);
 }
+function tvMatches(x,q){
+  const text=tvK([x.name,x.key,x.address,x.area,x.mob,x.call].join(' ')).normalize();
+  return tvK(q).normalize().split(' ').every(word=>text.includes(word));
+}
 function tvFiltered(){
   const kind = TVS.view==='deb' ? 'deb' : 'cred';
   const D=tvBuild(); let arr = (kind==='deb'?D.deb:tvCredAll(D)).slice();
   const q=tvK(TVS.q);
-  if(q) arr=arr.filter(x=>x.key.includes(q)||tvK(x.address).includes(q)||(x.mob||'').includes(TVS.q.trim()));
+  if(q) arr=arr.filter(x=>tvMatches(x,q));
   if(TVS.chip==='give'||TVS.chip==='due') arr=arr.filter(x=>x.bal>0);
   if(TVS.chip==='limit'){ arr=arr.filter(x=>x.openBills>tvLimit(x.key) && x.bal>0); }
   if(TVS.chip==='d7'){
@@ -403,22 +415,23 @@ function tvFiltered(){
 function tvRowsHTML(){
   const kind = TVS.view==='deb' ? 'deb' : 'cred';
   if(TVS.chip==='area' && !TVS.area){
-    const D=tvBuild(); const arr=kind==='deb'?D.deb:tvCredAll(D);
-    const m={}; arr.forEach(x=>{ m[x.area]=m[x.area]||{n:0,rs:0}; m[x.area].n++; m[x.area].rs+=Math.max(0,x.bal); });
+    const arr=tvFiltered();
+    const m=Object.create(null); arr.forEach(x=>{ m[x.area]=m[x.area]||{n:0,rs:0}; m[x.area].n++; m[x.area].rs+=Math.max(0,x.bal); });
     const keys=Object.keys(m).sort();
     if(!keys.length) return `<div class="tvempty">— कोई data नहीं —</div>`;
     return `<div class="tvareas">${keys.map((k,i)=>`<button class="tvarea a${i%6}" data-area="${tvE(k)}"><b>${tvE(k)}</b><small>${m[k].n} party · ₹${tvF(m[k].rs)}</small></button>`).join('')}</div>`;
   }
   const arr=tvFiltered();
-  if(!arr.length) return `<div class="tvempty">— कोई data नहीं —</div>`;
-  return (TVS.area?`<div class="tvareatag">📍 ${tvE(TVS.area)} <button class="tvx" data-chip="area">✖</button></div>`:'')
+  const tag=TVS.area?`<div class="tvareatag">${tvE(TVS.area)} <button class="tvx" data-chip="area">×</button></div>`:'';
+  if(!arr.length) return tag+`<div class="tvempty">— कोई data नहीं —</div>`;
+  return tag
    + arr.map((x,i)=>{
     const lim = kind==='deb' && x.openBills>tvLimit(x.key) && x.bal>0;
     const aged = x.aged||0;
     return `<div class="tvrow ${x.bal>0?'owe':''} ${lim?'lim':''}" data-open="${tvE(x.key)}" data-kind="${x.isStaff?'staff':kind}">
       <div class="tvsr">${i+1}</div>
       <div class="tvnm"><b>${tvE(x.name)}</b>${x.address?`<i>(${tvE(x.address)})</i>`:''}
-        <span class="tvmb">${x.mob?'mob- '+tvE(x.mob):'<em>mob- —</em>'}${(tvCallMob(x.key)&&tvCallMob(x.key)!==x.mob)?' · 📞 '+tvE(tvCallMob(x.key)):''}</span>
+        <span class="tvmb">${x.mob?'mob- '+tvE(x.mob):'<em>mob- —</em>'}${(x.call&&x.call!==x.mob)?' · 📞 '+tvE(x.call):''}</span>
         <span class="tvtags">${x.isStaff?'<span class="tg o">👷 Staff</span>':''}${(!x.isStaff&&x.cats&&x.cats.bag)?'<span class="tg o">🧺 Bora</span>':''}${(!x.isStaff&&x.cats&&x.cats.daal)?'<span class="tg o">🥣 Daal</span>':''}${(!x.isStaff&&x.cats&&x.cats.roast)?'<span class="tg o">🔥 Roast</span>':''}${x.openBills>0?`<span class="tg b">${x.openBills} receipt</span>`:''}${lim?`<span class="tg r">LIMIT ${tvLimit(x.key)}</span>`:''}${aged>=7?`<span class="tg o">${aged}d</span>`:''}</span></div>
       <div class="tvdue">${x.bal>0?'₹'+tvF(x.bal):'—'}${x.openBills>1?`<small>${x.openBills} receipt बाक़ी</small>`:''}</div>
       <div class="tvpaid">${x.bal<0?'₹'+tvF(-x.bal):'—'}${x.bal<0?'<small>advance</small>':''}</div>
@@ -488,7 +501,6 @@ function tvManualParty(kind){
     foot:`<span></span><div style="display:flex;gap:8px;"><button class="pp-btn cancel" onclick="closePopup()">Cancel</button><button class="pp-btn save" id="tv-ms">✓ Save</button></div>`,
     onOpen(bk){
       const nm=bk.querySelector('#tv-mn'); nm.focus();
-      if(typeof sgSuggest==='function') sgSuggest(nm, bk.querySelector('#tv-ma'));
       bk.querySelector('#tv-ms').addEventListener('click',()=>{
         const name=nm.value.trim(); if(!name){ toast('नाम भरें'); return; }
         const rec={kind, name, address:bk.querySelector('#tv-ma').value.trim(), mob:bk.querySelector('#tv-mm').value.trim(),
@@ -688,7 +700,7 @@ function tvCatList(v){
   const cat = v==='kbora'?'bag' : v==='daal'?'daal':'roast';
   const D=tvBuild();
   let arr=D.cred.filter(x=>x.cats[cat]);
-  const q=tvK(TVS.q); if(q) arr=arr.filter(x=>x.key.includes(q)||tvK(x.address).includes(q));
+  const q=tvK(TVS.q); if(q) arr=arr.filter(x=>tvMatches(x,q));
   const rows = arr.length? arr.map((x,i)=>`<div class="tvrow ${x.bal>0?'owe':''}" data-open="${tvE(x.key)}" data-kind="cred">
       <div class="tvsr">${i+1}</div>
       <div class="tvnm"><b>${tvE(x.name)}</b>${x.address?`<i>(${tvE(x.address)})</i>`:''}<span class="tvmb">${x.mob?'mob- '+tvE(x.mob):'<em>mob- —</em>'}</span></div>
@@ -703,7 +715,7 @@ function tvCatList(v){
 /* ---------- STAFF (Cr) ---------- */
 function tvStaff(){
   const D=tvBuild();
-  let arr=D.staff; const q=tvK(TVS.q); if(q) arr=arr.filter(x=>x.key.includes(q));
+  let arr=D.staff; const q=tvK(TVS.q); if(q) arr=arr.filter(x=>tvMatches(x,q));
   const mk=(()=>{ const d=new Date(); return `${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`; })();
   const rows= arr.length? arr.map((x,i)=>`<div class="tvrow staff ${x.bal<0?'lim':''}" data-open="${tvE(x.key)}" data-kind="staff">
       <div class="tvsr">${i+1}</div>
@@ -1243,13 +1255,31 @@ function tvCheckResult(kind,parties,fname){
 /* =========================================================
    PRINT
 ========================================================= */
+function tvLedgerPrint(){
+  // Print the whole ledger, not a filtered or scrolled subset of the screen.
+  const data=tvBuild(true), debtors=TVS.view==='deb';
+  const rows=debtors?data.deb:tvCredAll(data);
+  const lines=rows.map((x,i)=>`<tr>
+    <td>${i+1}</td><td><b>${tvE(x.name)}</b>${x.isStaff?' (Staff)':''}<small>${tvE(x.address||'')}</small></td>
+    <td>${tvE(x.mob||'—')}</td><td>${tvE(x.call||'—')}</td>
+    <td class="money">${x.bal>0?tvF(x.bal):'—'}</td><td class="money">${x.bal<0?tvF(-x.bal):'—'}</td>
+  </tr>`).join('');
+  const sum=sign=>tvF(rows.reduce((n,x)=>n+Math.max(0,sign*x.bal),0));
+  const html=`<table class="ledger">
+    <colgroup><col style="width:6%"><col style="width:34%"><col style="width:16%"><col style="width:16%"><col style="width:14%"><col style="width:14%"></colgroup>
+    <thead><tr><th colspan="6">SATYAM FOOD PRODUCT · ${debtors?'Debtors':'Creditors'} · ${tvToday()}</th></tr>
+    <tr><th>Sr</th><th>नाम / पता</th><th>WhatsApp</th><th>Mobile / Call</th><th class="money">Due ₹</th><th class="money">Advance ₹</th></tr></thead>
+    <tbody>${lines}<tr class="sum"><td colspan="4">Total · ${rows.length}</td><td class="money">${sum(1)}</td><td class="money">${sum(-1)}</td></tr></tbody></table>`;
+  printDocument(html,{landscape:false,paged:true});
+}
 function tvPrint(){
+  if(['deb','cred'].includes(TVS.view)) return tvLedgerPrint();
   const el=document.getElementById('tv-body'); if(!el) return;
   const clone=el.cloneNode(true);
   clone.querySelectorAll('.tvhead,.tvsearch,.tvchips,.tvadd,.vbtns,.tvmob,.tvnote').forEach(x=>x.remove());
   const title = TVS.view==='profile' ? (function(){ const p=TVS.profile; const D=tvBuild();
       const o=(p.kind==='staff'?D.staff:p.kind==='deb'?D.deb:D.cred).find(x=>x.key===p.key)||{};
-      return `${o.name||''} ${o.address?'('+o.address+')':''}`; })() : (TV_TITLES[TVS.view]||'TALLY');
+      return `${o.name||''} ${o.address?'('+o.address+')':''} · WhatsApp: ${o.mob||'—'} · Mobile: ${tvCallMob(p.key)||'—'}`; })() : (TV_TITLES[TVS.view]||'TALLY');
   const html=`<div style="background:#fff;color:#000;padding:10px 12px;font-family:'Poppins','Noto Sans Devanagari',sans-serif;">
     <div style="text-align:center;font-weight:900;font-size:19px;">SATYAM FOOD PRODUCT</div>
     <div style="text-align:center;font-size:12.5px;font-weight:700;margin-bottom:8px;">${tvE(title)} — ${tvE(typeof DATE!=='undefined'?DATE:tvToday())}</div>

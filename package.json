@@ -2,9 +2,10 @@
   "name": "satyam-gold",
   "version": "1.0.0",
   "private": true,
-  "description": "SATYAM GOLD — Digital Notebook (Cloudflare Pages + PostgreSQL sync)",
+  "description": "SATYAM GOLD \u2014 Digital Notebook (Cloudflare Pages + PostgreSQL sync)",
   "dependencies": {
     "@resvg/resvg-wasm": "^2.6.2",
+    "esbuild": "^0.28.2",
     "fontkit": "^3.0.0",
     "pg": "^8.13.1"
   },
@@ -13,6 +14,8 @@
     "jsdom": "^31.0.1"
   },
   "scripts": {
-    "test": "node --experimental-vm-modules --test whatsapp.test.mjs receipt.test.mjs call.test.mjs tally.test.mjs"
+    "test": "node --experimental-vm-modules --test whatsapp.test.mjs receipt.test.mjs call.test.mjs tally.test.mjs",
+    "build": "node scripts/build.mjs",
+    "prepare": "npm run build"
   }
 }

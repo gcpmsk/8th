@@ -140,55 +140,6 @@ function groupItems(o){
   return out.sort((a,b)=>itemOrder(a.name)-itemOrder(b.name));
 }
 
-/* ---------- पुराने नाम/पते — auto suggest ---------- */
-function ordParties(){
-  const map={};
-  const add=(n,a,nh,ah)=>{ n=String(n||'').trim(); if(!n) return;
-    const k=n.toUpperCase().replace(/\s+/g,' ')+'|'+String(a||'').trim().toUpperCase();
-    if(!map[k]) map[k]={name:n,address:String(a||'').trim(),nameHi:String(nh||'').trim(),addressHi:String(ah||'').trim()};
-    else{ const m=map[k]; if(!m.nameHi&&nh) m.nameHi=String(nh).trim(); if(!m.addressHi&&ah) m.addressHi=String(ah).trim(); } };
-  for(let i=0;i<localStorage.length;i++){
-    const k=localStorage.key(i); if(!k) continue;
-    try{
-      if(k.indexOf('sg_ord_')===0){ (JSON.parse(localStorage.getItem(k))||[]).forEach(o=>add(o.name,o.address,o.nameHi,o.addressHi)); }
-      else if(k.indexOf('sg_arcpt_')===0||k.indexOf('sg_wrcpt_')===0){ (JSON.parse(localStorage.getItem(k))||[]).forEach(r=>add(r.name,r.address,r.nameHi,r.addressHi)); }
-      else if(k.indexOf('sg_nb_')===0){ const db=JSON.parse(localStorage.getItem(k))||{};
-        ['jama','nagad','maal'].forEach(s=>(db[s]||[]).forEach(x=>add(x.name,x.address))); }
-      else if(k.indexOf('sg_tvup_')===0){ const p=JSON.parse(localStorage.getItem(k))||{}; add(p.name,p.address); }
-      else if(k==='sg_tv_manual'){ (JSON.parse(localStorage.getItem(k))||[]).forEach(p=>add(p.name,p.address)); }
-    }catch(e){}
-  }
-  return Object.keys(map).map(k=>map[k]);
-}
-function ordSuggest(inp, onPick){
-  if(!inp) return;
-  const box=document.createElement('div'); box.className='ob-sg';
-  document.body.appendChild(box);
-  const hide=()=>{ box.style.display='none'; box.innerHTML=''; };
-  let hits=[];
-  const show=()=>{
-    const q=inp.value.trim().toUpperCase();
-    if(q.length<1){ hide(); return; }
-    hits=ordParties().filter(p=>p.name.toUpperCase().indexOf(q)>=0||String(p.address||'').toUpperCase().indexOf(q)>=0).slice(0,8);
-    if(!hits.length){ hide(); return; }
-    box.innerHTML=hits.map((p,i)=>`<div data-i="${i}"><b>${esc(p.name)}</b>${p.address?` <span>(${esc(p.address)})</span>`:''}${p.nameHi?`<em>${esc(p.nameHi)}${p.addressHi?' · '+esc(p.addressHi):''}</em>`:''}</div>`).join('');
-    const r=inp.getBoundingClientRect();
-    box.style.display='block';
-    box.style.left=(r.left+window.scrollX)+'px';
-    box.style.top=(r.bottom+window.scrollY+3)+'px';
-    box.style.width=Math.max(240,r.width)+'px';
-  };
-  inp.addEventListener('input',show);
-  inp.addEventListener('focus',show);
-  box.addEventListener('mousedown',e=>{
-    const d=e.target.closest('div[data-i]'); if(!d) return;
-    e.preventDefault(); onPick(hits[+d.dataset.i]); hide();
-  });
-  inp.addEventListener('blur',()=>setTimeout(hide,180));
-  document.addEventListener('scroll',hide,true);
-  return box;
-}
-
 /* ---------- aggregate ---------- */
 function aggItems(list){
   const m={};
@@ -418,14 +369,9 @@ function orderForm(existing){
       const ad=bk.querySelector('#of-addr'), ah=bk.querySelector('#of-addr-hi');
       let t1=null,t2=null;
       nm.addEventListener('input',()=>{ hi.value=ordToHi(nm.value);
-        clearTimeout(t1); const v=nm.value; t1=setTimeout(()=>ordTryGoogle(v,t=>{ if(nm.value===v) hi.value=t; }),700); });
+        clearTimeout(t1); const v=nm.value; t1=setTimeout(()=>ordTryGoogle(v,t=>{ if(nm.value===v && hi.value===ordToHi(v)) hi.value=t; }),700); });
       ad.addEventListener('input',()=>{ ah.value=ordToHi(ad.value);
-        clearTimeout(t2); const v=ad.value; t2=setTimeout(()=>ordTryGoogle(v,t=>{ if(ad.value===v) ah.value=t; }),700); });
-      /* पुराने नाम — dropdown suggest, click पर सब भर जाएगा */
-      const fill=p=>{ nm.value=p.name||''; hi.value=p.nameHi||ordToHi(p.name||'');
-        ad.value=p.address||''; ah.value=p.addressHi||ordToHi(p.address||''); };
-      const sgN=ordSuggest(nm,fill), sgA=ordSuggest(ad,fill);
-      const gc=setInterval(()=>{ if(!document.body.contains(bk)){ if(sgN)sgN.remove(); if(sgA)sgA.remove(); clearInterval(gc); } },600);
+        clearTimeout(t2); const v=ad.value; t2=setTimeout(()=>ordTryGoogle(v,t=>{ if(ad.value===v && ah.value===ordToHi(v)) ah.value=t; }),700); });
       bk.querySelector('#of-add-item').addEventListener('click',()=>{
         bk.querySelector('#of-items').insertAdjacentHTML('beforeend',itemRowHTML({}));
       });

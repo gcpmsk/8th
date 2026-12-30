@@ -21,6 +21,10 @@
   window.__sgSyncLoaded = true;
 
   var API        = '/api/sync';
+  function requireLogin() {
+    // Keep offline edits queued for the next signed-in session.
+    location.replace('/');
+  }
   var PREFIX     = 'sg_';              // सिर्फ़ यही keys sync होंगी
   var META_KEY   = '__sg_sync_meta';   // { key: updated_at }
   var QUEUE_KEY  = '__sg_sync_queue';  // { key: {value, updated_at} }
@@ -138,6 +142,7 @@
       xhr.open('GET', API + '?full=1', false);          // false = synchronous
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.send(null);
+      if (xhr.status === 401) { requireLogin(); return false; }
       if (xhr.status >= 200 && xhr.status < 300) {
         var d = JSON.parse(xhr.responseText);
         if (d && d.ok && Array.isArray(d.rows)) {
@@ -170,16 +175,24 @@
     schedulePush();
   }
 
-  LS.setItem = function (k, v) {
+  // Assigning methods directly to localStorage creates named string entries in
+  // browsers. Intercept Storage methods, leaving sessionStorage untouched.
+  var originalSet = Storage.prototype.setItem;
+  var originalRemove = Storage.prototype.removeItem;
+  var originalClear = Storage.prototype.clear;
+  Storage.prototype.setItem = function (k, v) {
+    if (this !== LS) return originalSet.call(this, k, v);
     var s = String(v);
     rawSet(k, s);
     if (isSyncKey(k)) enqueue(k, s);
   };
-  LS.removeItem = function (k) {
+  Storage.prototype.removeItem = function (k) {
+    if (this !== LS) return originalRemove.call(this, k);
     rawRemove(k);
     if (isSyncKey(k)) enqueue(k, null);
   };
-  LS.clear = function () {
+  Storage.prototype.clear = function () {
+    if (this !== LS) return originalClear.call(this);
     var keys = [];
     for (var i = 0; i < LS.length; i++) { var k = rawKey(i); if (isSyncKey(k)) keys.push(k); }
     rawClear();
@@ -215,6 +228,7 @@
       body: JSON.stringify({ items: items })
     })
       .then(function (r) {
+        if (r.status === 401) requireLogin();
         if (r.ok) return r.json();
         return r.text().then(function (t) {
           throw new Error('HTTP ' + r.status + ' — ' + String(t).slice(0, 300));
@@ -266,6 +280,7 @@
     /* हमेशा FULL pull — ताकि Postgres में हुआ delete/edit भी पकड़ में आए */
     fetch(API + '?full=1', { headers: { Accept: 'application/json' } })
       .then(function (r) {
+        if (r.status === 401) requireLogin();
         if (r.ok) return r.json();
         return r.text().then(function (t) {
           throw new Error('HTTP ' + r.status + ' — ' + String(t).slice(0, 300));
@@ -300,6 +315,7 @@
      boot-pull उसे मिटा न दे), फिर server से खींचो */
   seedOnce();
   bootPull();
+  if (Object.keys(queue).length) schedulePush();
 
   // body अभी न बना हो तो dot बाद में लगाओ
   if (!dot) {

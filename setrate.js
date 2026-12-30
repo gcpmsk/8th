@@ -67,8 +67,6 @@ function srRender(){
         <button class="tvbtn add" id="sr-save-area">💾 ${tvE(SRS.area)} Rate Save</button></div>`;
     }
     html+=`<div class="tvsearch"><span>🔍</span><input id="sr-q" placeholder="नाम / पता लिखें..." value="${tvE(SRS.q)}"></div>`;
-    const q=String(SRS.q||'').trim().toUpperCase();
-    if(q) list=list.filter(d=>d.key.includes(q)||String(d.address||'').toUpperCase().includes(q));
     html+=`<div class="sr-rows">`+ (list.length? list.map((d,i)=>{
       const rs=SR_ITEMS.map(it=>srRate(R,d.key,d.area,it.k));
       const sp=rs.some(x=>x.special);
@@ -87,7 +85,18 @@ function srRender(){
   const ax=el.querySelector('#sr-area-x'); if(ax) ax.addEventListener('click',()=>{ SRS.area=''; srRender(); });
   el.querySelectorAll('[data-aadj]').forEach(i=>i.addEventListener('input',()=>{ const k=i.dataset.aadj; const f=el.querySelector(`[data-afin="${k}"]`); if(f) f.textContent=Math.max(0,srN(R.master[k])+srN(i.value)); }));
   const sa=el.querySelector('#sr-save-area'); if(sa) sa.addEventListener('click',()=>{ const R2=srLoad(); const o={}; el.querySelectorAll('.sr-card.area input[data-aadj]').forEach(i=>{ if(i.value!=='' && srN(i.value)!==0) o[i.dataset.aadj]=srN(i.value); }); R2.areaAdj=R2.areaAdj||{}; if(Object.keys(o).length) R2.areaAdj[SRS.area]=o; else delete R2.areaAdj[SRS.area]; srSave(R2); toast('📍 '+SRS.area+' rate save ✔ — इस area के सब customer को यही rate'); srRender(); });
-  const sq=el.querySelector('#sr-q'); if(sq) sq.addEventListener('input',()=>{ SRS.q=sq.value; const rows=el.querySelector('.sr-rows'); const q=sq.value.trim().toUpperCase(); el.querySelectorAll('.sr-row').forEach(r=>{ r.style.display=(!q||r.textContent.toUpperCase().includes(q))?'':'none'; }); });
+  const sq=el.querySelector('#sr-q');
+  if(sq){
+    const filter=()=>{
+      SRS.q=sq.value;
+      const words=tvK(sq.value).split(' ');
+      el.querySelectorAll('.sr-row').forEach(row=>{
+        const text=tvK([row.dataset.cust,...Array.from(row.querySelectorAll('.sr-nm > *'),n=>n.textContent)].join(' '));
+        row.style.display=words.every(w=>text.includes(w))?'':'none';
+      });
+    };
+    sq.addEventListener('input',filter); filter();
+  }
   el.querySelectorAll('[data-setc]').forEach(b=>b.addEventListener('click',()=>srCustPopup(b.dataset.setc,b.dataset.area,b.dataset.nm)));
   /* highlight last special-set customer */
   if(SRS.hl){ const r=el.querySelector(`.sr-row[data-cust="${SRS.hl.replace(/"/g,'&quot;')}"]`); if(r){ r.classList.add('hl'); r.scrollIntoView({block:'center'}); } }

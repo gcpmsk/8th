@@ -41,7 +41,27 @@ async function load(rel) {
 }
 const sync = await load('./functions/api/sync.js'); await sync.evaluate();
 const owner = await load('./functions/api/wa-owner.js'); await owner.evaluate();
-const env = { DATABASE_URL: 'x', WA_TOKEN: 't', WA_PHONE_ID: 'p', WA_ADMIN_TOKEN: 'own', WA_RECEIPT_PARAMS: 'name,amount,date,mode', WA_RECEIPT_IMAGE: 'off' };
+const env = { APP_LOGIN_PHONE:'fixture', APP_LOGIN_PASSWORD:'test-only', APP_SESSION_SECRET:'x'.repeat(32), DATABASE_URL: 'x', WA_TOKEN: 't', WA_PHONE_ID: 'p', WA_ADMIN_TOKEN: 'own', WA_RECEIPT_PARAMS: 'name,amount,date,mode', WA_RECEIPT_IMAGE: 'off' };
+
+const loginApi = await load('./functions/api/login.js'); await loginApi.evaluate();
+const loginRequest = (e, password) => loginApi.namespace.onRequestPost({env:e,request:new Request('https://x/api/login',{
+  method:'POST',headers:{Origin:'https://x','Content-Type':'application/json'},body:JSON.stringify({phone:'fixture',password})
+})});
+const session = (await loginRequest(env,'test-only')).headers.get('Set-Cookie');
+const cookie = session.split(';')[0];
+
+test('Owner login, required secrets and authenticated ledger reads/writes', async()=>{
+  assert.equal((await loginRequest({},'test-only')).status,503);
+  assert.equal((await loginRequest(env,'wrong')).status,401);
+  assert.match(session,/HttpOnly; Secure; SameSite=Lax/);
+  for(const method of ['Get','Post']) {
+    const response = await sync.namespace['onRequest'+method]({env,request:new Request('https://x/api/sync')});
+    assert.equal(response.status,401);
+  }
+  const request=new Request('https://x/api/sync',{headers:{cookie}});
+  assert.equal((await sync.namespace.onRequestGet({env,request})).status,200);
+  assert.equal((await sync.namespace.onRequestGet({env:{...env,APP_LOGIN_PASSWORD:'rotated'},request})).status,401);
+});
 
 async function store(key, value) {
   await db.query(`INSERT INTO sg_store(key,value) VALUES ($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [key, JSON.stringify({ v: value })]);
@@ -49,7 +69,7 @@ async function store(key, value) {
 async function push(day, jama, e = env) {
   const bg = [];
   const r = await sync.namespace.onRequestPost({ env: e, waitUntil: p => bg.push(p),
-    request: new Request('https://x/api/sync', { method: 'POST', body: JSON.stringify({ items: [{ key: 'sg_nb_' + day, value: { jama }, updated_at: Date.now() }] }) }) });
+    request: new Request('https://x/api/sync', { method: 'POST', headers:{cookie}, body: JSON.stringify({ items: [{ key: 'sg_nb_' + day, value: { jama }, updated_at: Date.now() }] }) }) });
   await Promise.all(bg); return r.json();
 }
 const rid = (s = 'a') => 'j' + Date.now() + s;

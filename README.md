@@ -138,12 +138,19 @@ ON करते ही deduction दोनों modes (RST और FILL) मे�
 
 ---
 
-## Login
-Phone: `9631816666` &nbsp; Password: `Satyam`
+## Login — Cloudflare Pages Functions required
 
-Login के बाद `sessionStorage.sg_login='1'` set होता है, इसलिए
-`atta-receipt.html` / `wheat-slip.html` से वापस आने पर **दोबारा login नहीं** माँगता।
-`index.html#print` सीधे Print screen खोल देता है (hash routing)।
+Production → Settings → Variables and secrets → **Add → Secret**:
+
+- `APP_LOGIN_PHONE`: owner login phone (text, no surrounding spaces).
+- `APP_LOGIN_PASSWORD`: fresh unique password. Do not reuse the old browser password.
+- `APP_SESSION_SECRET`: a separate password-manager-generated random secret of at least 32 characters.
+
+Keep `DATABASE_URL` and the WhatsApp secrets. Redeploy after saving. Do not use production data in untrusted preview builds.
+Login uses a 12-hour Secure, HttpOnly cookie. Logout clears it; rotating any of the three values invalidates existing sessions.
+The device retains offline ledger data and pending writes, so use trusted devices. External clients of `/api/sync` now require the owner session.
+
+**Print:** Debtors / Creditors prints the full ledger regardless of search or area, with WhatsApp and Mobile columns and repeating headers. Notebook and S.Book fit one A4 landscape sheet (use 100% scale and disable browser headers/footers). Verify all non-cancelled **Atta** receipts for that date first; Wheat slips have no verification step. For older dates, click a pending receipt in the S.Book print notice, enter its SI No and select the recipient. No PostgreSQL migration needed: verification is stored with each receipt in `sg_store`.
 
 ## Files
 | File | Role |
@@ -154,12 +161,7 @@ Login के बाद `sessionStorage.sg_login='1'` set होता है, �
 | `wheat-slip.html` | standalone Wheat slip (RST + FILL merged) |
 
 ## Run
-Just open `index.html` — pure HTML/CSS/JS, no build step.
-
-```bash
-python3 -m http.server 8080
-# → http://localhost:8080/index.html
-```
+Run `npm ci` and `npm run build`. For local development, put test secrets and a test PostgreSQL URL in untracked `.dev.vars` and run `npx wrangler pages dev dist`. Static-only servers cannot authenticate.
 
 ---
 
@@ -379,7 +381,7 @@ Cloudflare Dashboard
 ```
 
 ⚠️ ज़रूरी बातें
-- यही variable **Production** और **Preview** दोनों environment में add करें
+- Production में live database रखें; Preview के लिए अलग test database और login Secrets रखें
 - Type ज़रूर **Secret** चुनें (Plaintext नहीं) — तब password छुपा रहता है
 - Save करने के बाद **Deployments → latest → Retry deployment** ज़रूर करें, वरना नया secret पुराने build पर लागू नहीं होगा
 
@@ -418,8 +420,8 @@ Pages project → **Settings → Build & deployments**
 
 | field | value |
 |---|---|
-| Build command | `npm install` |
-| Build output directory | `/` (root) |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
 | Root directory | `/` |
 
 **Settings → Functions → Compatibility flags** में `nodejs_compat` होना चाहिए
@@ -721,7 +723,7 @@ Troubleshooting:
 - Meta `190`: invalid/expired token. `131047`/24h: approved template या नया Hi, फिर Retry.
 - URL 404: app Functions deploy नहीं हुई या गलत domain. n8n editor domain को app domain न समझें.
 - Pending app data: sync पूरा होने दें; approval के बीच उसी receipt को दूसरे tab/device से edit न करें. Notebook के बाकी sync में existing last-write-wins model है; यह पूर्ण multi-user ledger locking system नहीं है.
-- Owner/admin APIs और database को public/untrusted access से सुरक्षित रखें. Notebook का existing `/api/sync` access model अलग है; frontend login को server authorization न समझें. Secrets किसी customer को न दें.
+- Owner/admin APIs और database को public/untrusted access से सुरक्षित रखें. Notebook `/api/sync` और `/api/health` के लिए owner login ज़रूरी है. Secrets किसी customer को न दें.
 
 Debug (Adminer, owner only):
 

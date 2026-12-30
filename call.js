@@ -292,7 +292,7 @@ function cwInactive(el) {
   const areas = {}; debs.forEach(d => areas[d.area] = (areas[d.area] || 0) + 1);
   const bs = (v, blank) => `${blank ? `<option value="" ${!v ? 'selected' : ''}>— ऊपर वाला —</option>` : ''}<option value="order" ${v === 'order' ? 'selected' : ''}>Order नहीं आया</option><option value="call" ${v === 'call' ? 'selected' : ''}>Call पर बात नहीं हुई</option>`;
   const q = CW.iaQ.trim().toUpperCase();
-  const cl = q ? debs.filter(d => d.key.includes(q) || String(d.address || '').toUpperCase().includes(q)).slice(0, 40) : debs.filter(d => ia.cust[d.key]);
+  const cl = q ? debs.filter(d => tvMatches(d,q)).slice(0, 40) : debs.filter(d => ia.cust[d.key]);
   el.innerHTML = `<div class="cw-card"><h4>⭐ MASTER <small>सब customer के लिए common</small></h4><div class="cw-form">
       <label>Auto-Call<select id="ia-on"><option value="true" ${ia.on !== false ? 'selected' : ''}>✅ चालू</option><option value="false" ${ia.on === false ? 'selected' : ''}>⛔ बंद</option></select></label>
       <label>कितने दिन बाद<input type="number" min="0" id="ia-days" value="${cwE(String(ia.days))}"></label>
