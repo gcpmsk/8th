@@ -158,7 +158,7 @@ test('Dograh agent files: valid graph, every agent reaches End Call, hook placeh
     assert.match(g.data.prompt, /कॉल ख़त्म करने का नियम/, f + ': Global में अंत का नियम');
     const wh = w.nodes.find(n => n.type === 'webhook');
     assert.ok(wh && wh.data.endpoint_url.includes('REPLACE_HOOK_KEY'), f + ': webhook URL placeholder');
-    assert.ok(/ v3$/.test(d.name), f + ': नाम में v3');
+    assert.ok(/ v4$/.test(d.name), f + ': नाम में v4');
     // v3: पहले सिर्फ़ "हेलो, नमस्ते <नाम>" — जवाब आने के बाद ही परिचय; privacy + मालिक का नंबर हर agent में
     const st = w.nodes.find(n => n.type === 'startCall');
     assert.match(st.data.greeting, /^हेलो, नमस्ते \{\{greet_name/, f + ': greeting');
@@ -237,7 +237,7 @@ test('v3: रजिस्टर्ड ग्राहक को सिर्फ�
   assert.equal((await api({ view: 'ctx', phone: '123' })).ok, false);
 });
 
-test('v3: 👑 Owner Numbers — रिश्ते वाला नाम, सबका बकाया / pending / stock; outgoing ग्राहक कॉल पर Owner नहीं बनता', async () => {
+test('v3: 👑 Owner Numbers — रिश्ते वाला नाम, सबका बकाया / pending / stock; Dialpad से कॉल पर भी Owner पहचाना जाता है', async () => {
   const cfg = (await one(`SELECT value->'v' AS v FROM sg_store WHERE key='sg_call_cfg'`)).v;
   await put('sg_call_cfg', { ...cfg, owner: { name: 'रवि जी', phone: '9631816666' },
     owners: [{ phone: '9631816666', name: 'रवि', rel: 'मालिक', greet: 'रवि सर' }, { phone: '+91 90000 00003', name: 'सोनू', rel: 'भाई', greet: '' }] });
@@ -251,12 +251,12 @@ test('v3: 👑 Owner Numbers — रिश्ते वाला नाम, स�
   // ग्राहक + Owner दोनों list में हो → Owner; greet ख़ाली → "नाम जी"
   const b = (await api({ view: 'ctx', phone: '9000000003' })).ctx;
   assert.equal(b.ptype, 'owner'); assert.equal(b.greet_name, 'सोनू जी');
-  // उसी नंबर पर app से "ग्राहक" वाली outgoing कॉल → ग्राहक की तरह ही (Owner का पूरा हिसाब नहीं)
+  // उसी नंबर पर app (Dialpad) से outgoing कॉल → Owner ही
   await db.query(`DELETE FROM cw_queue`);
   await api({ action: 'enqueue', kind: 'manual', agent: 'out', items: [{ key: 'SHYAM KIRANA', name: 'Shyam Kirana', phone: '9000000003' }] });
   const j = await tick();
-  assert.equal(j.body.initial_context.ptype, 'customer'); assert.equal(j.body.initial_context.greet_name, 'Shyam Kirana जी'); assert.equal(j.body.initial_context.owner_book, '');
-  assert.match(j.body.initial_context.orders_text, /ऑर्डर नंबर 22/);
+  assert.equal(j.body.initial_context.ptype, 'owner'); assert.equal(j.body.initial_context.greet_name, 'सोनू जी');   // v4: Dialpad / Schedule पर भी Owner
+  assert.match(j.body.initial_context.owner_book, /Ram Store/); assert.equal(j.body.initial_context.direction, 'outbound');
   await db.query(`DELETE FROM cw_queue`);
   // Owner की incoming कॉल history में 👑 owner; "delivery टीम को बोल देती हूँ" → Follow-up filter
   await db.query('SELECT cw_finish($1::jsonb)', [JSON.stringify({ run_id: '950', caller: '+919631816666', direction: 'inbound', duration: '40', summary: 'Ravi sir ne pending order puche' })]);
@@ -281,11 +281,28 @@ test('v3: Incoming agent में Owner stage; Setup files सिर्फ़ l
   for (const id of ['2', '3', '4']) assert.doesNotMatch(w.nodes.find(n => n.id === id).data.prompt, /owner_book|owner_brief/);   // बाक़ी stage में सबका हिसाब कभी नहीं
   assert.match(w.nodes.find(n => n.id === '2').data.prompt, /मैं अभी चेक करके बता रही हूँ/);
   assert.match(w.nodes.find(n => n.id === '2').data.prompt, /डिलीवरी टीम को बोल देती हूँ/);
-  assert.equal(w.nodes.find(n => n.type === 'startCall').data.pre_call_fetch_mode, 'inbound');
+  assert.equal(w.nodes.find(n => n.type === 'startCall').data.pre_call_fetch_mode, 'always');
   const { onRequestGet } = await import('./functions/api/setup-file.js');
   const { SETUP_FILES } = await import('./functions/_lib/setup-files.js');
   assert.equal(Object.keys(SETUP_FILES).length, 8);
   assert.equal(SETUP_FILES['call-schema.sql'], await readFile(new URL('./call-schema.sql', import.meta.url), 'utf8'));
   const r = await onRequestGet({ request: new Request('https://x.test/api/setup-file?f=call-schema.sql'), env: {} });
   assert.equal(r.status, 401);
+});
+
+test('v4: 🩺 hook log — ग़लत key, caller ID ख़ाली, caller_number वाला body, उल्टे from/to; diag view', async () => {
+  await db.query('DELETE FROM cw_hooklog');
+  const hook = async (k, b) => (await one('SELECT cw_hook($1::jsonb) AS o', [JSON.stringify({ q: { k }, b })])).o;
+  await hook('REPLACE_HOOK_KEY', { event: 'call_inbound', call_inbound: { from_number: '+919631816666' } });
+  let d = await api({ view: 'diag' });
+  assert.equal(d.logs[0].kind, 'badkey'); assert.match(d.logs[0].note, /REPLACE_HOOK_KEY/);
+  const e = await hook('K1', { event: 'call_inbound', call_inbound: { agent_id: 32, workflow_run_id: 71, from_number: '', to_number: '9429491500' } });
+  assert.equal(e.initial_context.ptype, 'new');
+  const c = await hook('K1', { caller_number: '09631816666', called_number: '9429491500', workflow_run_id: 72 });    // बदला हुआ body, आगे 0
+  assert.equal(c.initial_context.ptype, 'owner'); assert.equal(c.initial_context.greet_name, 'रवि सर');
+  const r = await hook('K1', { event: 'call_inbound', call_inbound: { from_number: '9429491500', to_number: '+919000000001' } });   // from / to उल्टे
+  assert.equal(r.initial_context.customer_name, 'Ram Store');
+  d = await api({ view: 'diag' });
+  assert.deepEqual(d.logs.slice(0, 3).map(l => [l.kind, l.ptype]), [['precall', 'customer'], ['precall', 'owner'], ['precall', 'new']]);
+  assert.match(d.logs[0].note, /उल्टे/); assert.match(d.logs[2].note, /नंबर नहीं भेजा/); assert.equal(d.logs[2].agent_id, '32'); assert.equal(d.owners, 2);
 });

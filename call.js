@@ -14,7 +14,7 @@ const cwE = s => (typeof esc === 'function' ? esc(s) : String(s ?? ''));
 const cwP10 = v => { const d = String(v || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? d : ''; };
 const cwKindHi = { manual: 'Dialpad', area: 'Area Dialer', inactive: 'Inactive', callback: 'Call Back', supplier: 'गेहूँ सप्लायर', alert: 'Stock Alert', inbound: 'Incoming' };
 const cwStHi = { queued: 'कतार में', dialing: 'चालू', done: 'बात हुई', noanswer: 'नहीं उठा', failed: 'Fail', skipped: 'Skip', cancelled: 'Cancel' };
-const CW_AGENTS = [['out', 'पुराना Customer (Outgoing)'], ['new', 'नया Customer / दुकानदार'], ['sup', 'गेहूँ सप्लायर'], ['alert', 'Owner Stock Alert'], ['in', 'Incoming (सब)']];
+const CW_AGENTS = [['out', 'पुराना Customer (Outgoing)'], ['new', 'नया Customer / दुकानदार'], ['sup', 'गेहूँ सप्लायर'], ['alert', 'Owner Stock Alert'], ['in', 'Incoming (सब) — जो कॉल उठाता है']];
 
 const CW_APP_TEXT = 'आप अपना ऑर्डर, बकाया और रेट सब कुछ सत्यम गोल्ड की ऐप पर भी देख सकते हैं — प्ले स्टोर से सत्यम गोल्ड ऐप डाउनलोड कर लीजिए।';
 const CW_RELS = ['मालिक', 'पार्टनर', 'पापा', 'भाई', 'बेटा', 'पत्नी', 'मैनेजर', 'मुनीम', 'स्टाफ़'];
@@ -449,6 +449,27 @@ function cwLead(el) {
   el.querySelectorAll('[data-lead]').forEach(b => b.addEventListener('click', () => { CW.pad = { name: b.dataset.nm, phone: b.dataset.lead, agent: 'new' }; CW.tab = 'pad'; cwRender(); }));
 }
 
+/* ---------- 🩺 Incoming जाँच: गड़बड़ी Dograh / n8n / App में कहाँ है ---------- */
+function cwDiagHtml(d) {
+  const logs = d.logs || [], pre = logs.filter(l => l.kind === 'precall'), last = logs[0], lp = pre[0], li = d.last_in;
+  const ago = s => s < 90 ? s + ' सेकंड पहले' : s < 5400 ? Math.round(s / 60) + ' मिनट पहले' : s < 172800 ? Math.round(s / 3600) + ' घंटे पहले' : Math.round(s / 86400) + ' दिन पहले';
+  const fix = [], dograhFix = 'Dograh → <b>Incoming agent</b> → Start Call → Advanced Settings → <b>Pre-Call Data Fetch = Always</b>, Method POST, URL = ऊपर वाला Webhook URL (?k=… के साथ) → Save → <b>Publish</b>';
+  let head, cls = 'cw-warn';
+  if (last && last.kind === 'badkey' && (!lp || last.id > lp.id)) { head = '❌ n8n तक request आई पर key ग़लत है — ' + cwE(last.note || ''); fix.push('App के ⬇️ Download से Incoming file दोबारा लें, या ' + dograhFix); }
+  else if (!lp) { head = '❌ Dograh ने कॉल शुरू होने पर n8n से कुछ पूछा ही नहीं (Pre-Call Data Fetch नहीं चला) — इसीलिए AI हर नंबर को नया मानती है';
+    fix.push(dograhFix, 'Dograh → Telephony → Voicelink-Asterisk → Phone numbers → ✏️ → <b>Inbound workflow = SG - Incoming (Call Wala) v4</b> (नया agent upload किया हो तो यह दोबारा चुनना ज़रूरी है)', 'n8n में "Call Wala" workflow <b>Published / Active</b> हो और Webhook node का path <b>sg-call</b> हो'); }
+  else if (li && !li.pre && lp.ago > 600) { head = '❌ आख़िरी Incoming कॉल (' + cwE(li.tm) + ') पर Pre-Call Data Fetch नहीं चला — पुराना / दूसरा agent कॉल उठा रहा है'; fix.push('Dograh → Telephony → Phone numbers → <b>Inbound workflow</b> में v4 वाला Incoming agent चुनें', dograhFix); }
+  else if (!cwP10(lp.from_no) && lp.ptype === 'new') { head = '❌ Dograh ने कॉल करने वाले का नंबर ख़ाली भेजा (caller ID नहीं आई)'; fix.push('Asterisk dialplan में Stasis से पहले caller ID बनी रहे — <code>CALLERID(num)</code> ख़ाली न हो; Voicelink trunk में "Send Caller ID / CLI" चालू हो', 'जाँच: Asterisk CLI में कॉल करते समय <code>core show channels verbose</code> — CallerID में मोबाइल नंबर दिखना चाहिए'); }
+  else if (lp.ptype === 'new') { head = '⚠️ नंबर ' + cwE(lp.from_no) + ' आया, पर यह App में कहीं रजिस्टर्ड नहीं मिला'; fix.push('ऊपर 👑 Owner Numbers में यही 10 अंक भरकर <b>Settings Save</b> दबाएँ — या Tally View में उस party का Call Wala / WhatsApp Wala नंबर भरें', 'Save के बाद App 1 मिनट खुला रखें (data Postgres में sync होता है), फिर ऊपर 🔎 नंबर जाँचें में वही नंबर डालकर देखें'); }
+  else { cls = 'cw-hint'; head = '✅ आख़िरी कॉल सही पहचानी गई: ' + cwE(lp.from_no) + ' → ' + cwE(lp.ptype) + (lp.name ? ' (' + cwE(lp.name) + ')' : '') + ' · ' + ago(lp.ago);
+    fix.push('AI फिर भी ग़लत बोले तो Dograh में पुराना agent Published है — v4 file upload करके Publish करें, या उस कॉल का Run खोलकर "Initial Context" में customer_name देखें'); }
+  if (lp && d.in_id && lp.agent_id && String(lp.agent_id) !== String(d.in_id) && !/outgoing/.test(lp.note || '')) fix.unshift('कॉल agent <b>#' + cwE(lp.agent_id) + '</b> ने उठाई, जबकि आपने Incoming ID <b>#' + cwE(d.in_id) + '</b> भरा है — Telephony का Inbound workflow जाँचें');
+  const kh = { precall: '📥 कॉल शुरू (पहचान)', result: '📤 कॉल का नतीजा', badkey: '🔑 key ग़लत', unknown: '❓' };
+  return `<div class="${cls}" style="margin-top:10px;font-size:13px"><b>${head}</b>${fix.length ? '<ol style="margin:6px 0 0 18px;padding:0">' + fix.map(f => '<li style="margin:3px 0">' + f + '</li>').join('') + '</ol>' : ''}</div>
+    <div class="cw-hint" style="margin-top:8px">App में रजिस्टर्ड: 👑 ${d.owners} Owner नंबर · 📱 ${d.cust} party के नंबर</div>
+    ${logs.length ? `<table class="em-tbl"><tr><th>कब</th><th>क्या</th><th>किस नंबर से</th><th>Agent</th><th>AI ने क्या माना</th></tr>${logs.slice(0, 12).map(l => `<tr><td>${cwE(l.tm)}</td><td>${kh[l.kind] || cwE(l.kind)}</td><td>${cwE(l.from_no || '—')}</td><td>${cwE(l.agent_id || '')}</td><td>${l.kind === 'precall' ? '<b>' + cwE(l.ptype || '') + '</b> ' + cwE(l.name || '') : ''} <small>${cwE(l.note || '')}</small></td></tr>`).join('')}</table>` : '<div class="cw-hint">अभी तक n8n Webhook पर कोई request नहीं आई.</div>'}`;
+}
+
 /* ---------- ⚙️ Settings ---------- */
 function cwOwnRow(o, i) {
   return `<tr data-ow="${i}"><td style="width:26px;font-weight:800">${i + 1}</td>
@@ -483,7 +504,10 @@ function cwSet(el) {
       <label class="w">Dograh URL<input id="st-base" value="${cwE(dg.base)}" placeholder="https://140-245-7-25.sslip.io"></label>
       <label>Telephony Configuration ID<input id="st-tel" type="number" value="${cwE(String(dg.tel || ''))}" placeholder="7 (Voicelink-Asterisk)"></label>
       <label>नंबर का format<select id="st-fmt">${[['+91', '+919876543210'], ['91', '919876543210'], ['10', '9876543210'], ['0', '09876543210']].map(f => `<option value="${f[0]}" ${dg.fmt === f[0] ? 'selected' : ''}>${f[1]}</option>`).join('')}</select></label></div>
-      <table class="em-tbl" style="margin-top:10px"><tr><th>Agent</th><th>Agent UUID</th><th>ID</th></tr>${CW_AGENTS.slice(0, 4).map(a => { const g = dg.agents[a[0]] || {}; return `<tr><td><b>${a[1]}</b></td><td><input data-au="${a[0]}" value="${cwE(g.uuid || '')}" placeholder="xxxxxxxx-xxxx-…"></td><td style="width:80px"><input data-ai="${a[0]}" type="number" value="${cwE(String(g.id || ''))}"></td></tr>`; }).join('')}</table></div>
+      <table class="em-tbl" style="margin-top:10px"><tr><th>Agent</th><th>Agent UUID</th><th>ID</th></tr>${CW_AGENTS.map(a => { const g = dg.agents[a[0]] || {}; return `<tr><td><b>${a[1]}</b></td><td><input data-au="${a[0]}" value="${cwE(g.uuid || '')}" placeholder="xxxxxxxx-xxxx-…"></td><td style="width:80px"><input data-ai="${a[0]}" type="number" value="${cwE(String(g.id || ''))}"></td></tr>`; }).join('')}</table>
+      <div class="cw-hint" style="margin-top:8px">Incoming वाला agent App से नहीं लगता — उसे Dograh में <b>Telephony → Phone numbers → Inbound workflow</b> में चुनना होता है. यहाँ उसका ID भरने से नीचे की 🩺 जाँच बता देती है कि सही agent लगा है या नहीं.</div></div>
+    <div class="cw-card"><h4>🩺 Incoming कॉल जाँच <small>मोबाइल से कॉल करने पर AI पहचान नहीं रही? पहले एक कॉल करें, फिर यह दबाएँ</small></h4>
+      <div class="cw-bar" style="margin-top:0"><button class="cw-go blue sm" id="st-dg-go" type="button">🩺 अभी जाँचें</button></div><div id="st-dg-out"></div></div>
     <div class="cw-card"><h4>🕘 Calling Hours Lock + Auto-Retry</h4><div class="cw-form">
       <label>कॉल शुरू<input type="time" id="st-hf" value="${cwE(c.hours.from)}"></label><label>कॉल बंद<input type="time" id="st-ht" value="${cwE(c.hours.to)}"></label>
       <label>दोपहर बंद — से<input type="time" id="st-lf" value="${cwE(c.lunch.from)}"></label><label>दोपहर बंद — तक<input type="time" id="st-lt" value="${cwE(c.lunch.to)}"></label>
@@ -492,7 +516,7 @@ function cwSet(el) {
     <div class="cw-card"><h4>🔗 n8n Webhook</h4><div class="cw-form"><label class="w">n8n का Production Webhook URL<input id="st-n8n" value="${cwE(c.n8n)}"></label></div>
       ${hook ? `<div class="cw-hint" style="margin-top:10px">यही एक URL Dograh में दो जगह लगता है (Agent file download करने पर अपने आप भरा आता है): <b>Start Call → Pre-Call Data Fetch</b> और <b>Webhook node</b></div>${copy(hook)}` : '<div class="cw-warn">पहले Save दबाएँ — URL की secret key बनेगी</div>'}
       <div class="cw-bar"><button class="cw-go" data-save="1">💾 Settings Save</button></div></div>
-    <div class="cw-card"><h4>⬇️ Download <small>Setup की files (v3) — आपका Webhook URL और Dograh URL पहले से भरा आता है</small></h4>
+    <div class="cw-card"><h4>⬇️ Download <small>Setup की files (v4) — आपका Webhook URL और Dograh URL पहले से भरा आता है</small></h4>
       <div class="cw-bar">${[['1-outgoing-customer', '① Outgoing Customer'], ['2-incoming-all', '② Incoming (सब)'], ['3-new-customer-lead', '③ नया Customer / दुकानदार'], ['4-wheat-supplier', '④ गेहूँ सप्लायर'], ['5-owner-stock-alert', '⑤ Owner Stock Alert']]
         .map(f => `<button class="cw-go blue sm" data-dl="dograh/${f[0]}.json">Dograh ${f[1]}</button>`).join('')}</div>
       <div class="cw-bar"><button class="cw-go grey sm" data-dl="n8n-call-wala.json">n8n workflow (.json)</button><button class="cw-go grey sm" data-dl="call-schema.sql">PostgreSQL SQL</button><button class="cw-go grey sm" data-dl="CALL-WALA-SETUP.md">📖 पूरा Setup Guide</button></div></div>`;
@@ -518,7 +542,7 @@ function cwSet(el) {
     c2.owner = { name: v('#st-onm') || 'रवि जी', phone: cwP10(v('#st-oph')) || '9631816666' };
     c2.appText = v('#st-app') || CW_APP_TEXT;
     c2.dograh.base = v('#st-base').replace(/\/+$/, ''); c2.dograh.tel = v('#st-tel'); c2.dograh.fmt = v('#st-fmt');
-    CW_AGENTS.slice(0, 4).forEach(a => { c2.dograh.agents[a[0]] = { uuid: el.querySelector(`[data-au="${a[0]}"]`).value.trim(), id: el.querySelector(`[data-ai="${a[0]}"]`).value.trim() }; });
+    CW_AGENTS.forEach(a => { c2.dograh.agents[a[0]] = { uuid: el.querySelector(`[data-au="${a[0]}"]`).value.trim(), id: el.querySelector(`[data-ai="${a[0]}"]`).value.trim() }; });
     c2.hours = { from: v('#st-hf') || '09:00', to: v('#st-ht') || '19:00' }; c2.lunch = { from: v('#st-lf'), to: v('#st-lt') };
     c2.retry = { max: Number(v('#st-rm')), gap: Number(v('#st-rg')) }; c2.n8n = v('#st-n8n').replace(/\?.*$/, '');
     cwSaveCfg(c2); toast(`⚙️ Settings save ✔${c2.owners.length ? ' · 👑 ' + c2.owners.length + ' Owner नंबर' : ''}`); cwPane(); cwLoadDash();
@@ -537,6 +561,10 @@ function cwSet(el) {
         <div class="cw-sum" style="display:grid;gap:7px">${row('AI का पहला वाक्य', 'हेलो, नमस्ते ' + (x.greet_name || 'सर') + '!  (जवाब आने तक और कुछ नहीं)')}${row('नाम / पता', [x.customer_name, x.address, x.area].filter(Boolean).join(' · '))}
           ${row('हिसाब', x.due_text)}${row('रेट', x.rate_card)}${row('Pending order', x.orders_text)}${row('पिछली रसीद', x.receipts_text)}${row('पिछली कॉल', x.history_text)}${row('Owner को — आज का हाल', x.owner_brief)}${row('Owner को — पार्टी-वार हिसाब', (x.owner_book || '').slice(0, 900) + ((x.owner_book || '').length > 900 ? ' …' : ''))}</div></div>`;
     } catch (e) { out.innerHTML = `<div class="cw-warn">⚠️ ${cwE(e.message || String(e))}</div>`; }
+  });
+  el.querySelector('#st-dg-go').addEventListener('click', async () => {
+    const out = el.querySelector('#st-dg-out'); out.innerHTML = '<div class="cw-hint">देख रहे हैं…</div>';
+    try { await cwFlush(); out.innerHTML = cwDiagHtml(await cwApi({ view: 'diag' })); } catch (e) { out.innerHTML = `<div class="cw-warn">⚠️ ${cwE(e.message || String(e))}</div>`; }
   });
   el.querySelectorAll('[data-dl]').forEach(b => b.addEventListener('click', async () => {
     const c2 = cwCfg(); if (!c2.hookKey) { toast('पहले Settings Save करें'); return; }

@@ -6,7 +6,7 @@
 #   export DOGRAH_URL="https://140-245-7-25.sslip.io"
 #   export DOGRAH_KEY="<Dograh API key>"
 #   export HOOK_URL="https://n8n.satyamgold.com/webhook/sg-call?k=<असली hook key>"
-#   export ID_OUT=13 ID_IN=20 ID_NEW=16 ID_SUP=17 ID_ALERT=18     # Voice Agents list का पहला नंबर
+#   export ID_OUT=31 ID_IN=32 ID_NEW=33 ID_SUP=34 ID_ALERT=35     # Voice Agents list का पहला नंबर
 #   bash scripts/dograh-update.sh
 #
 # कोई step fail हो तो HTTP code + जवाब दिखता है. Dograh के UI में कुछ नहीं बिगड़ता.
@@ -28,7 +28,7 @@ print(s)
 PY
   "${CURL[@]}" -o /dev/null -w "  draft:   HTTP %{http_code}\n" -X POST "${H[@]}" "$DOGRAH_URL/api/v1/workflow/$id/create-draft"
   "${CURL[@]}" -o /tmp/dg_put.txt -w "  update:  HTTP %{http_code}\n" -X PUT "${H[@]}" --data @/tmp/dg_body.json "$DOGRAH_URL/api/v1/workflow/$id"
-  "${CURL[@]}" -o /tmp/dg_pub.txt -w "  publish: HTTP %{http_code}\n" -X POST "${H[@]}" --data '{"version_name":"v3 greeting + privacy + owner","change_description":"Hello-first greeting, privacy, owner numbers, order cross-check"}' "$DOGRAH_URL/api/v1/workflow/$id/publish"
+  "${CURL[@]}" -o /tmp/dg_pub.txt -w "  publish: HTTP %{http_code}\n" -X POST "${H[@]}" --data '{"version_name":"v4 owner everywhere + precall always","change_description":"Hello-first greeting, privacy, owner numbers, order cross-check"}' "$DOGRAH_URL/api/v1/workflow/$id/publish"
   grep -q '"detail"' /tmp/dg_put.txt /tmp/dg_pub.txt 2>/dev/null && { echo "  ⚠️ जवाब:"; head -c 400 /tmp/dg_put.txt; echo; head -c 400 /tmp/dg_pub.txt; echo; }
 }
 upd "${ID_OUT:-}"   dograh/1-outgoing-customer.json

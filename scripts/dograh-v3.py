@@ -175,6 +175,15 @@ OWNER_PROMPT = '''# इस स्टेज का लक्ष्य
 
 ''' + END_HOW
 
+OWNER_GLOBAL = '''# अगर "कौन है" में owner लिखा है (मालिक / परिवार का सेव किया हुआ नंबर) — सिर्फ़ तब
+इन्हें "{{greet_name}}" कहकर आदर से बात करो। ये किसी भी ग्राहक का बकाया, आज के ऑर्डर, pending ऑर्डर, स्टॉक, रसीद — जो भी पूछें, नीचे की जानकारी से छोटा और साफ़ जवाब दो (इन्हें किसी का भी हिसाब बताना मना नहीं है)। इनसे ऑर्डर या पेमेंट की बात मत छेड़ो, दुकान का नाम-पता मत पूछो।
+आज का पूरा हाल:
+{{owner_brief}}
+पार्टी-वार हिसाब:
+{{owner_book}}
+(ऊपर की दोनों जगह ख़ाली हों तो सामने वाला owner नहीं है — तब यह हिस्सा भूल जाओ और गोपनीयता का नियम मानो।)
+
+'''
 VAR = lambda n, t, p: {'name': n, 'type': t, 'prompt': p}
 FOLLOW = VAR('followup', 'string', "अगर आराध्या ने कहा कि वो डिलीवरी टीम / मालिक को बता देगी (ऑर्डर नहीं पहुँचा, देर, माल कम या ख़राब, कोई काम बताया) तो एक वाक्य में — टीम को क्या करना है। ऐसी कोई बात नहीं हुई तो ख़ाली।")
 OTHER = VAR('other_party_asked', 'string', "अगर कॉल करने वाले ने किसी दूसरे ग्राहक / दुकान / सप्लायर का बकाया, रेट या ऑर्डर पूछा, या बिना रजिस्टर्ड नंबर से अपना हिसाब माँगा — तो किसका / क्या पूछा, एक वाक्य में। नहीं पूछा तो ख़ाली।")
@@ -223,6 +232,7 @@ START = {
 # क़दम 2 — सामने से जवाब आते ही परिचय
 "जी {{greet_name}}, मैं सत्यम गोल्ड आटा मिल से आराध्या गुप्ता बोल रही हूँ। बताइए, क्या मदद करूँ?"
 (अगर उन्होंने जवाब में ही अपना काम बता दिया हो तो परिचय एक छोटे वाक्य में देकर सीधे उसी काम पर आओ — "क्या मदद करूँ" मत पूछो।)
+(अगर यह कॉल हमने ख़ुद लगाई है — कॉल की दिशा: {{direction}} = outbound — तो "क्या मदद करूँ" की जगह परिचय के बाद कॉल का कारण बताओ: {{reason}})
 
 # आगे कहाँ जाना है (सिस्टम के हिसाब से यह कॉल करने वाला है: {{ptype}})
 - owner → "मालिक / परिवार" स्टेज
@@ -293,10 +303,13 @@ START = {
 
 for f in F:
     d = load(f); w = d['workflow_definition']
-    d['name'] = d['name'].replace(' v2', ' v3') if d['name'].endswith(' v2') else d['name']
+    for old_v in (' v2', ' v3'):
+        if d['name'].endswith(old_v): d['name'] = d['name'][:-3] + ' v4'
     g = node(w, type='globalNode')
     if 'कॉल की शुरुआत का नियम' not in g['data']['prompt']: g['data']['prompt'] = global_prompt(g['data']['prompt'])
+    if 'owner_book' not in g['data']['prompt']: g['data']['prompt'] = g['data']['prompt'].replace('# कॉल ख़त्म करने का नियम', OWNER_GLOBAL + '# कॉल ख़त्म करने का नियम', 1)
     st = node(w, type='startCall'); sd = st['data']
+    if f == '2-incoming-all': sd['pre_call_fetch_enabled'] = True; sd['pre_call_fetch_mode'] = 'always'; sd['pre_call_fetch_method'] = 'POST'
     sd['prompt'] = START[f]; sd['greeting_type'] = 'text'; sd['greeting'] = GREETING; sd['delayed_start'] = False
     edge(w, '1-9')['data']['condition'] = START_END if f != '5-owner-stock-alert' else edge(w, '1-9')['data']['condition']
     end = node(w, type='endCall'); wh = node(w, type='webhook')

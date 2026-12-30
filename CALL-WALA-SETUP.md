@@ -207,3 +207,34 @@ SELECT cw_api('{"view":"ctx","phone":"9631816666"}');   -- इस नंबर �
 - Owner को पार्टी-वार बकाया तभी ताज़ा मिलता है जब ऐप किसी एक device पर खुला रहा हो (हर 30 sec `sg_call_book` sync होता है).
 - पहचान सिर्फ़ **कॉल करने वाले नंबर** से होती है. Owner list वाले फ़ोन से जो भी बोले, उसे सब बताया जाएगा — list में सिर्फ़ भरोसे के नंबर रखें.
 - AI का बोलना prompt से चलता है; असली कॉल पर 2-3 बार जाँच लें और कुछ अलग लगे तो Dograh में उस stage का prompt ठीक करें.
+
+---
+
+## 🆕 v4 (30 Dec) — "मोबाइल से कॉल करने पर नया customer जैसा बोलती है" का इलाज
+
+### गड़बड़ी कहाँ थी
+- **Dialpad / Schedule से कॉल सही चलती थी** क्योंकि उसमें App ख़ुद नाम, बकाया, order कॉल के साथ Dograh को भेजता है.
+- **मोबाइल से आने वाली कॉल** में यह जानकारी Dograh को ख़ुद n8n से माँगनी पड़ती है (Start Call → *Pre-Call Data Fetch*). यह न चले, या ग़लत agent कॉल उठाए, तो AI के पास नाम ही नहीं होता — वह हर किसी को नया मानती है और अंदाज़े से बोलती है. यानी गड़बड़ी **Dograh की setting** में है, App या Postgres के data में नहीं.
+- **Dialpad से Owner नंबर** पर कॉल करने पर Owner नहीं पहचाना जाता था — यह SQL की कमी थी, v4 में ठीक है.
+- Settings में **Incoming agent की 5वीं लाइन** नहीं थी — अब है.
+
+### करना क्या है (इसी क्रम में)
+1. **Postgres:** Adminer → SQL command → नई `call-schema.sql` पूरा paste → Execute. (एक नई छोटी table `cw_hooklog` बनती है; कोई data नहीं हटता.)
+2. **App:** Call Wala → ⚙️ Settings → **💾 Settings Save** एक बार दबाएँ. Dograh की table में अब 5वीं लाइन **Incoming (सब)** है — उसमें Incoming agent का UUID + ID भरें (Voice Agents list में जो नंबर है; आपके 31, 33, 34, 35 के बीच वाला, शायद 32).
+3. **Dograh — Incoming agent** (सबसे ज़रूरी):
+   - ⬇️ Download से `2-incoming-all.json` (v4) लेकर upload करें, या पुराने agent में हाथ से: **Start Call → Advanced Settings → Pre-Call Data Fetch = Always**, Method **POST**, Endpoint URL = App Settings का Webhook URL (`https://n8n.satyamgold.com/webhook/sg-call?k=...` — `?k=` वाला पूरा).
+   - Model / Voice / Transcriber चुनकर **Save → Publish**.
+   - **Telephony → Voicelink-Asterisk → Phone numbers → ✏️ → Inbound workflow = `SG - Incoming (Call Wala) v4`** → Save. (नया agent upload करने पर यह हर बार दोबारा चुनना पड़ता है — यही सबसे ज़्यादा छूटता है.)
+4. **Dograh — बाक़ी 4 agent:** v4 file upload → Publish → नए UUID / ID App Settings में. (Owner को Dialpad से कॉल पर पूरा हिसाब इन्हीं से मिलता है.)
+5. **n8n:** कोई बदलाव नहीं. बस देख लें कि "Call Wala" workflow **Published** है.
+6. **जाँच:** मोबाइल से 9429491500 पर कॉल करें → काटें → App → Settings → **🩺 Incoming कॉल जाँच → अभी जाँचें**. यह साफ़ बताता है:
+
+| क्या दिखा | मतलब | ठीक कहाँ करना है |
+|---|---|---|
+| ❌ Dograh ने n8n से कुछ पूछा ही नहीं | Pre-Call Data Fetch बंद है / ग़लत agent कॉल उठा रहा है / n8n workflow बंद | Dograh (ऊपर step 3), n8n Publish |
+| ❌ key ग़लत है | Webhook URL में `?k=` ग़लत या `REPLACE_HOOK_KEY` रह गया | Dograh — file App के Download से ही लें |
+| ❌ कॉल करने वाले का नंबर ख़ाली | Asterisk / Voicelink caller ID आगे नहीं भेज रहा | Asterisk dialplan / Voicelink trunk |
+| ⚠️ नंबर आया पर रजिस्टर्ड नहीं | वह नंबर Owner Numbers / Tally View में नहीं, या Save / sync नहीं हुआ | App — नंबर भरकर Save, 1 मिनट खुला रखें |
+| ✅ सही पहचानी गई | सब ठीक | — |
+
+Adminer से भी देख सकते हैं: `SELECT * FROM cw_hooklog ORDER BY id DESC LIMIT 20;`

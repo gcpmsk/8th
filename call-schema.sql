@@ -1,5 +1,5 @@
 -- =====================================================================
--- SATYAM GOLD — 📞 CALL WALA + 🚨 EMERGENCY WALA  (PostgreSQL)  — v3
+-- SATYAM GOLD — 📞 CALL WALA + 🚨 EMERGENCY WALA  (PostgreSQL)  — v4
 -- पूरा text Adminer → SQL command में paste करके Execute करें.
 -- कोई पुरानी table / order / receipt DELETE या DROP नहीं होती.
 -- दोबारा चलाना सुरक्षित है (DB: postgres, Schema: public).
@@ -12,7 +12,9 @@
 --
 -- v3 (Dec 2026): कॉल उठने से पहले नंबर की पहचान + profile (पिछली कॉल, pending order, रसीद),
 --   👑 Owner Numbers (रिश्ते के हिसाब से नाम + पूरा हिसाब), Privacy (दूसरे का हिसाब किसी को नहीं),
---   Owner का नंबर / App वाली लाइन. कोई नई table नहीं — सिर्फ़ function बदले हैं.
+--   Owner का नंबर / App वाली लाइन.
+-- v4: Owner नंबर Dialpad / Schedule कॉल पर भी पहचाना जाता है; cw_hooklog (🩺 Incoming जाँच);
+--   Pre-Call fetch में नंबर ज़्यादा तरीक़ों से पढ़ा जाता है. एक नई table: cw_hooklog. कोई data नहीं हटता.
 -- =====================================================================
 BEGIN;
 SET LOCAL search_path TO public;
@@ -79,6 +81,10 @@ CREATE TABLE IF NOT EXISTS cw_rateinq (
 );
 CREATE TABLE IF NOT EXISTS cw_state (k TEXT PRIMARY KEY, v JSONB NOT NULL DEFAULT '{}'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS cw_dnd   (phone TEXT PRIMARY KEY, name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+-- v4: n8n Webhook पर Dograh की हर request का छोटा log (🩺 Incoming जाँच) — आख़िरी 300 ही रहती हैं
+CREATE TABLE IF NOT EXISTS cw_hooklog (
+    id BIGSERIAL PRIMARY KEY, kind TEXT, ok BOOLEAN, from_no TEXT, to_no TEXT, agent_id TEXT, run_id TEXT,
+    ptype TEXT, name TEXT, note TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS em_alerts (id BIGSERIAL PRIMARY KEY, mat TEXT, body TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 
 -- ---------------------------------------------------------------- helpers
@@ -291,7 +297,7 @@ DECLARE q cw_queue%ROWTYPE; c JSONB; ow JSONB; cfg JSONB := cw_obj('sg_call_cfg'
 BEGIN
   IF qid IS NOT NULL THEN SELECT * INTO q FROM cw_queue WHERE id = qid; END IF;
   c := cw_cust(p10);
-  ow := CASE WHEN q.id IS NULL OR q.agent = 'alert' THEN cw_owner(p10) END;      -- Owner नंबर: incoming कॉल + stock alert
+  ow := cw_owner(p10);                         -- Owner नंबर: incoming, Dialpad / Schedule, stock alert — हर कॉल पर
   knd := COALESCE(q.kind, 'inbound');
   pt := CASE WHEN q.agent = 'alert' OR ow IS NOT NULL THEN 'owner' WHEN q.agent = 'sup' THEN 'supplier' WHEN q.agent = 'new' THEN 'new'
              WHEN q.agent = 'out' THEN 'customer' WHEN c IS NULL THEN 'new' WHEN c->>'type' = 'cred' THEN 'supplier' ELSE 'customer' END;
@@ -419,7 +425,7 @@ BEGIN
   dirn := CASE WHEN q.id IS NOT NULL OR lower(COALESCE(cw_clean(d->>'direction'),'')) LIKE 'out%' THEN 'out' ELSE 'in' END;
   p10 := COALESCE(q.phone, cw_p10(cw_clean(d->>'phone')), cw_p10(cw_clean(CASE WHEN dirn = 'in' THEN d->>'caller' ELSE d->>'called' END)));
   c := cw_cust(p10);
-  ow := CASE WHEN q.id IS NULL OR q.agent = 'alert' THEN cw_owner(p10) END;
+  ow := cw_owner(p10);
   disp := lower(COALESCE(cw_clean(d->>'disposition'), cw_clean(d->>'status'), ''));
   dur := COALESCE(round(cw_num(cw_clean(d->>'duration'))), 0)::INT;
   ans := CASE WHEN disp ~ '(busy|no.?answer|unanswer|not.?answer|fail|cancel|timeout|reject|voicemail|machine|unreachable|congestion|error)' THEN false
@@ -839,23 +845,58 @@ BEGIN
   RETURN jsonb_build_object('ok', true);
 END $$;
 
+-- 🩺 hook log (गड़बड़ी हो तो भी कॉल न रुके)
+CREATE OR REPLACE FUNCTION public.cw_hooklog_add(k TEXT, okk BOOLEAN, f TEXT, t TEXT, ag TEXT, rn TEXT, pt TEXT, nm TEXT, nt TEXT) RETURNS VOID LANGUAGE plpgsql AS $$
+DECLARE nid BIGINT;
+BEGIN
+  INSERT INTO cw_hooklog (kind, ok, from_no, to_no, agent_id, run_id, ptype, name, note)
+  VALUES (k, okk, left(f, 40), left(t, 40), left(ag, 20), left(rn, 20), pt, left(nm, 80), left(nt, 300)) RETURNING id INTO nid;
+  DELETE FROM cw_hooklog WHERE id <= nid - 300;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
 -- n8n Webhook /sg-call  (Dograh: Pre-Call Data Fetch + कॉल के बाद Webhook node + dealer tool)
 CREATE OR REPLACE FUNCTION public.cw_hook(p JSONB) RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE cfg JSONB := cw_obj('sg_call_cfg'); b JSONB := COALESCE(p->'b', '{}'::jsonb); hk TEXT; ci JSONB; x JSONB; tp TEXT; qid BIGINT;
+  rawf TEXT; rawt TEXT; fr TEXT; tn TEXT; ag TEXT; rn TEXT; nt TEXT := ''; r JSONB;
 BEGIN
-  hk := COALESCE(cfg->>'hookKey', '');
-  IF hk = '' OR COALESCE(p->'q'->>'k','') <> hk THEN RETURN jsonb_build_object('ok', false, 'error', 'hook key ग़लत है'); END IF;
   IF jsonb_typeof(b) = 'string' THEN BEGIN b := (b #>> '{}')::jsonb; EXCEPTION WHEN OTHERS THEN b := '{}'::jsonb; END; END IF;
+  IF jsonb_typeof(b) <> 'object' THEN b := '{}'::jsonb; END IF;
+  ci := CASE WHEN jsonb_typeof(b->'call_inbound') = 'object' THEN b->'call_inbound' ELSE b END;
+  rawf := COALESCE(cw_clean(ci->>'from_number'), cw_clean(ci->>'caller_number'), cw_clean(b->>'caller_number'), cw_clean(ci->>'from'));
+  rawt := COALESCE(cw_clean(ci->>'to_number'), cw_clean(ci->>'called_number'), cw_clean(b->>'called_number'), cw_clean(ci->>'to'));
+  ag := COALESCE(ci->>'agent_id', b->>'agent_id'); rn := COALESCE(ci->>'workflow_run_id', b->>'workflow_run_id', b->>'run_id');
   tp := COALESCE(b->>'type', '');
-  IF b ? 'event' OR b ? 'call_inbound' THEN                     -- Dograh Pre-Call Data Fetch (incoming call)
-    ci := COALESCE(b->'call_inbound', '{}'::jsonb);
+  hk := COALESCE(cfg->>'hookKey', '');
+  IF hk = '' OR COALESCE(p->'q'->>'k','') <> hk THEN
+    PERFORM cw_hooklog_add('badkey', false, COALESCE(rawf, b->>'phone'), rawt, ag, rn, NULL, NULL,
+      CASE WHEN hk = '' THEN 'App में Settings Save नहीं हुई (hook key नहीं बनी)'
+           WHEN COALESCE(p->'q'->>'k','') = '' THEN 'URL में ?k=... नहीं है'
+           WHEN p->'q'->>'k' = 'REPLACE_HOOK_KEY' THEN 'Dograh file में REPLACE_HOOK_KEY ही रह गया — file App के ⬇️ Download से लें'
+           ELSE 'URL की key App की key से अलग है' END);
+    RETURN jsonb_build_object('ok', false, 'error', 'hook key ग़लत है');
+  END IF;
+  IF b ? 'event' OR b ? 'call_inbound' OR (tp = '' AND (rawf IS NOT NULL OR rawt IS NOT NULL)) THEN    -- Dograh Pre-Call Data Fetch
+    fr := cw_p10(rawf); tn := cw_p10(rawt);
     -- अगर यह fetch हमारी ही लगाई outgoing call पर चला (to_number = कतार का customer) तो वही कारण/context लौटाओ
-    SELECT id INTO qid FROM cw_queue WHERE status = 'dialing' AND phone = cw_p10(ci->>'to_number') ORDER BY dialed_at DESC LIMIT 1;
-    x := CASE WHEN qid IS NOT NULL THEN cw_ctx(cw_p10(ci->>'to_number'), 'outbound', qid) ELSE cw_ctx(cw_p10(ci->>'from_number'), 'inbound', NULL) END;
+    SELECT id INTO qid FROM cw_queue WHERE status = 'dialing' AND phone = tn ORDER BY dialed_at DESC LIMIT 1;
+    IF qid IS NOT NULL THEN x := cw_ctx(tn, 'outbound', qid); nt := 'हमारी लगाई outgoing कॉल';
+    ELSIF (fr IS NULL OR (cw_owner(fr) IS NULL AND cw_cust(fr) IS NULL)) AND tn IS NOT NULL AND (cw_owner(tn) IS NOT NULL OR cw_cust(tn) IS NOT NULL) THEN
+      x := cw_ctx(tn, 'inbound', NULL); nt := 'from / to उल्टे आए — to_number से पहचाना';
+    ELSE
+      x := cw_ctx(fr, 'inbound', NULL);
+      nt := CASE WHEN fr IS NULL THEN 'Dograh ने कॉल करने वाले का नंबर नहीं भेजा (caller ID ख़ाली)'
+                 WHEN length(fr) <> 10 THEN 'नंबर 10 अंक का नहीं आया' ELSE '' END;
+    END IF;
+    PERFORM cw_hooklog_add('precall', true, rawf, rawt, ag, rn, x->>'ptype', x->>'customer_name', nt);
     RETURN jsonb_build_object('call_inbound', jsonb_build_object('initial_context', x, 'dynamic_variables', x), 'initial_context', x, 'dynamic_variables', x);
-  ELSIF tp = 'result' THEN RETURN cw_finish(b);
+  ELSIF tp = 'result' THEN
+    r := cw_finish(b);
+    PERFORM cw_hooklog_add('result', COALESCE((r->>'ok')::BOOLEAN, false), COALESCE(cw_clean(b->>'phone'), cw_clean(b->>'caller')), cw_clean(b->>'called'), ag, rn, NULL, NULL,
+      COALESCE(r->>'error', left(cw_clean(b->>'summary'), 120)));
+    RETURN r;
   ELSIF tp = 'dealer' THEN RETURN jsonb_build_object('ok', true, 'dealers', COALESCE(NULLIF(cw_dealers(COALESCE(b->>'area','')),''), 'इस एरिया में अभी कोई दुकान लिस्ट में नहीं है'));
   END IF;
+  PERFORM cw_hooklog_add('unknown', false, rawf, rawt, ag, rn, NULL, NULL, 'पहचानी नहीं गई request: ' || left(b::TEXT, 200));
   RETURN jsonb_build_object('ok', false, 'error', 'unknown type');
 END $$;
 
@@ -927,6 +968,18 @@ BEGIN
       FROM cw_rateinq r ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 300) x));
 
   ELSIF vw = 'stock' THEN RETURN em_stock();
+
+  ELSIF vw = 'diag' THEN                                            -- ⚙️ Settings → 🩺 Incoming कॉल जाँच
+    RETURN jsonb_build_object('ok', true, 'in_id', COALESCE(cfg->'dograh'->'agents'->'in'->>'id', ''),
+      'owners', jsonb_array_length(cw_a(cfg->'owners')), 'cust', (SELECT count(*) FROM jsonb_each(cw_obj('sg_call_cust'))),
+      'logs', (SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (
+          SELECT id, kind, ok, from_no, to_no, agent_id, run_id, ptype, name, note,
+                 to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'DD-MM HH12:MI:SS AM') AS tm, EXTRACT(EPOCH FROM now() - created_at)::INT AS ago
+            FROM cw_hooklog ORDER BY id DESC LIMIT 25) x),
+      'last_in', (SELECT to_jsonb(x) FROM (
+          SELECT t.run_id, t.phone, t.name, t.ptype, to_char(t.created_at AT TIME ZONE 'Asia/Kolkata', 'DD-MM HH12:MI AM') AS tm,
+                 EXISTS (SELECT 1 FROM cw_hooklog h WHERE h.kind = 'precall' AND h.run_id = t.run_id::TEXT) AS pre
+            FROM cw_calls t WHERE t.dir = 'in' ORDER BY t.id DESC LIMIT 1) x));
 
   ELSIF vw = 'ctx' THEN                                             -- ⚙️ Settings → 🔎 नंबर जाँचें: इस नंबर से कॉल आए तो AI को क्या पता होगा
     p10 := cw_p10(p->>'phone');
