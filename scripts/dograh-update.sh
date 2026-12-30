@@ -28,7 +28,7 @@ print(s)
 PY
   "${CURL[@]}" -o /dev/null -w "  draft:   HTTP %{http_code}\n" -X POST "${H[@]}" "$DOGRAH_URL/api/v1/workflow/$id/create-draft"
   "${CURL[@]}" -o /tmp/dg_put.txt -w "  update:  HTTP %{http_code}\n" -X PUT "${H[@]}" --data @/tmp/dg_body.json "$DOGRAH_URL/api/v1/workflow/$id"
-  "${CURL[@]}" -o /tmp/dg_pub.txt -w "  publish: HTTP %{http_code}\n" -X POST "${H[@]}" --data '{"version_name":"v2 call-end fix","change_description":"End Call fix"}' "$DOGRAH_URL/api/v1/workflow/$id/publish"
+  "${CURL[@]}" -o /tmp/dg_pub.txt -w "  publish: HTTP %{http_code}\n" -X POST "${H[@]}" --data '{"version_name":"v3 greeting + privacy + owner","change_description":"Hello-first greeting, privacy, owner numbers, order cross-check"}' "$DOGRAH_URL/api/v1/workflow/$id/publish"
   grep -q '"detail"' /tmp/dg_put.txt /tmp/dg_pub.txt 2>/dev/null && { echo "  ⚠️ जवाब:"; head -c 400 /tmp/dg_put.txt; echo; head -c 400 /tmp/dg_pub.txt; echo; }
 }
 upd "${ID_OUT:-}"   dograh/1-outgoing-customer.json

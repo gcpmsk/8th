@@ -747,6 +747,7 @@ SELECT objection_id,delivery,last_error,meta_id FROM wa_decisions ORDER BY updat
 - **Area-Wise Auto-Dialer** (Smart Order-Skip), **Inactive Auto-Call** (Master → Area → Customer, Set Rate जैसा), **Dialpad + Karan**, **Schedule**, लाल **Cancel All Calls**
 - **गेहूँ सप्लायर डेस्क**, **नए Lead**, **Live Call Queue Monitor**
 - Safeguards: Calling Hours Lock, Busy/No-Answer Auto-Retry, Call Back Later, Credit/Overdue Guard, DND list
+- **v3 (Dec 2026):** कॉल उठने से पहले नंबर की पहचान + profile; पहले सिर्फ़ "हेलो, नमस्ते [नाम] जी" — जवाब आने पर ही परिचय; Privacy (दूसरे का हिसाब किसी को नहीं, मालिक का नंबर 9631816666); "order नहीं आया" पर pending order / रसीद से cross-check + 🚚 Follow-up; **👑 Owner Numbers** (Settings) — रिश्ते वाले नाम से बात और सबका बकाया / order / stock; 🔎 नंबर जाँचें. Setup: `CALL-WALA-SETUP.md` → "v3 अपडेट"
 
 **🚨 Emergency Wala** (Home → आख़िरी tile) — 3 button: **📦 Live Stock · 🏬 Storage Hall · ⚙️ Settings**
 (पुराने "➕ माल आवत" और "🧺 बारदाना हिसाब" बटन हटा दिए गए)

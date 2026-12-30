@@ -3,18 +3,30 @@
    ---------------------------------------------------------------------
    • sg_call_cfg   — settings (Dograh agents, calling hours, retry, inactive days, wheat rate)
    • sg_call_cust  — हर party का summary {call, wa, area, due, last…} → Postgres के function इसे पढ़ते हैं
+   • sg_call_book  — सब party का छोटा हिसाब [नाम, area, deb|cred, बकाया, रसीद] → सिर्फ़ 👑 Owner नंबर की कॉल पर AI को मिलता है
    • बाक़ी सब (कतार, history, rate inquiry) Postgres में: /api/call → cw_api()
    Logic server (call-schema.sql) में है; यह file सिर्फ़ दिखाती और बटन दबाती है.
    ===================================================================== */
 'use strict';
-const CW_CFG = 'sg_call_cfg', CW_CUST = 'sg_call_cust';
-const CW = { tab: 'hist', q: '', area: '', dash: null, calls: null, rate: null, leads: null, err: '', iaQ: '', pad: {} };
+const CW_CFG = 'sg_call_cfg', CW_CUST = 'sg_call_cust', CW_BOOK = 'sg_call_book';
+const CW = { tab: 'hist', fu: false, q: '', area: '', dash: null, calls: null, rate: null, leads: null, err: '', iaQ: '', pad: {} };
 const cwE = s => (typeof esc === 'function' ? esc(s) : String(s ?? ''));
 const cwP10 = v => { const d = String(v || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? d : ''; };
 const cwKindHi = { manual: 'Dialpad', area: 'Area Dialer', inactive: 'Inactive', callback: 'Call Back', supplier: 'गेहूँ सप्लायर', alert: 'Stock Alert', inbound: 'Incoming' };
 const cwStHi = { queued: 'कतार में', dialing: 'चालू', done: 'बात हुई', noanswer: 'नहीं उठा', failed: 'Fail', skipped: 'Skip', cancelled: 'Cancel' };
 const CW_AGENTS = [['out', 'पुराना Customer (Outgoing)'], ['new', 'नया Customer / दुकानदार'], ['sup', 'गेहूँ सप्लायर'], ['alert', 'Owner Stock Alert'], ['in', 'Incoming (सब)']];
 
+const CW_APP_TEXT = 'आप अपना ऑर्डर, बकाया और रेट सब कुछ सत्यम गोल्ड की ऐप पर भी देख सकते हैं — प्ले स्टोर से सत्यम गोल्ड ऐप डाउनलोड कर लीजिए।';
+const CW_RELS = ['मालिक', 'पार्टनर', 'पापा', 'भाई', 'बेटा', 'पत्नी', 'मैनेजर', 'मुनीम', 'स्टाफ़'];
+/* रिश्ते के हिसाब से AI क्या कहकर बुलाए — सिर्फ़ सुझाव, box में बदल सकते हैं */
+function cwGreetFor(name, rel) {
+  name = String(name || '').trim().replace(/\s+(जी|सर|ji|sir)$/i, ''); rel = String(rel || '').trim();
+  if (/पापा|पिता|papa/i.test(rel)) return 'पापा जी';
+  if (/मालिक|owner|पार्टनर|partner|मैनेजर|manager/i.test(rel)) return name ? name + ' सर' : 'सर';
+  if (/भाई|bhai|bhaiya/i.test(rel)) return name ? name + ' भैया' : 'भैया';
+  if (/पत्नी|wife|मैडम/i.test(rel)) return name ? name + ' मैडम' : 'मैडम';
+  return name ? name + ' जी' : '';
+}
 function cwCfg() {
   let c = {}; try { c = JSON.parse(localStorage.getItem(CW_CFG) || '{}') || {}; } catch (e) {}
   c.hours = Object.assign({ from: '09:00', to: '19:00' }, c.hours || {});
@@ -26,6 +38,10 @@ function cwCfg() {
   c.inactive.area = c.inactive.area || {}; c.inactive.cust = c.inactive.cust || {};
   c.wheat = Object.assign({ rate: '', unit: 'प्रति बोरा', note: '', need: '' }, c.wheat || {});
   if (!c.n8n) c.n8n = 'https://n8n.satyamgold.com/webhook/sg-call';
+  /* v3: 👑 Owner Numbers [{phone,name,rel,greet}] · मालिक का नंबर (AI दूसरों को यही देती है) · App वाली लाइन */
+  c.owners = Array.isArray(c.owners) ? c.owners : [];
+  c.owner = Object.assign({ name: 'रवि जी', phone: '9631816666' }, c.owner || {});
+  if (!c.appText) c.appText = CW_APP_TEXT;
   return c;
 }
 function cwSaveCfg(c) {
@@ -73,6 +89,12 @@ function cwPublish() {
     });
     const nw = JSON.stringify(out);
     if ((localStorage.getItem(CW_CUST) || '') !== nw) localStorage.setItem(CW_CUST, nw);
+    /* Owner नंबर से कॉल आए तो AI किसी का भी बकाया बता सके (नंबर भरा हो या नहीं) */
+    const book = [];
+    (D.deb || []).forEach(d => { const b = Math.round(d.bal || 0); if (b > 0) book.push([d.name, d.area || '', 'deb', b, d.openBills || 0]); });
+    (D.cred || []).forEach(d => { const b = Math.round(d.bal || 0); if (b > 0) book.push([d.name, d.area || '', 'cred', b, 0]); });
+    const nb = JSON.stringify(book);
+    if ((localStorage.getItem(CW_BOOK) || '[]') !== nb) localStorage.setItem(CW_BOOK, nb);
   } catch (e) {}
 }
 window.cwAfterMob = cwPublish;
@@ -127,7 +149,7 @@ async function cwLoadDash() {
 }
 async function cwLoadTab() {
   try {
-    if (CW.tab === 'hist') { CW.calls = (await cwApi({ view: 'calls', q: CW.q, limit: 150 })).calls; }
+    if (CW.tab === 'hist') { CW.calls = (await cwApi({ view: 'calls', q: CW.q, fu: CW.fu ? '1' : '', limit: 150 })).calls; }
     else if (CW.tab === 'rate') { CW.rate = (await cwApi({ view: 'rate' })).rows; }
     else if (CW.tab === 'lead') { CW.leads = (await cwApi({ view: 'calls', lead: '1', limit: 150 })).calls; }
     else return;
@@ -192,6 +214,8 @@ function cwCallCard(c) {
   if (c.order_no) chips.push(`<span class="cw-chip ord">🧾 Order No ${cwE(c.order_no)} — ${cwE(c.order_text || '')}</span>`); else if (c.order_text) chips.push(`<span class="cw-chip ord">🧾 ${cwE(c.order_text)}</span>`);
   if (c.rate_talk) chips.push(`<span class="cw-chip rate">💹 ${cwE(c.rate_talk)}</span>`);
   if (c.cb) chips.push(`<span class="cw-chip cb">⏰ Call back: ${cwE(c.cb)}</span>`);
+  if (more.followup) chips.push(`<span class="cw-chip cb">🚚 Delivery टीम / Follow-up: ${cwE(more.followup)}</span>`);
+  if (more.other) chips.push(`<span class="cw-chip rate">🔒 हिसाब नहीं बताया: ${cwE(more.other)}</span>`);
   [['shop', '🏪'], ['products', '📦'], ['monthly', '📊 महीना'], ['brand', 'अभी का brand'], ['wa', '💬'], ['promise', '💵 पेमेंट वादा'], ['wheat_qty', '🌾 मात्रा'], ['wheat_when', '🚚 कब'], ['wheat_rate', '🌾 माँगा रेट']]
     .forEach(x => { if (more[x[0]]) chips.push(`<span class="cw-chip">${x[1]} ${cwE(more[x[0]])}</span>`); });
   const rec = /^https?:\/\//i.test(c.recording || '') ? `<audio controls preload="none" src="${cwE(c.recording)}"></audio>` : '';
@@ -200,7 +224,7 @@ function cwCallCard(c) {
       <span class="cw-dir ${c.dir === 'in' ? 'in' : ''}">${c.dir === 'in' ? '⬇ Incoming' : '⬆ Outgoing'}</span>
       <b class="cw-nm" data-k="${cwE(c.ckey || '')}" data-p="${cwE(c.phone || '')}" title="3 बार click = पूरी profile">${cwE(c.name || c.phone || '—')}</b>
       <small>${c.address ? cwE(c.address) + ' · ' : ''}📱 ${cwE(c.phone || '')}</small><span class="cw-kind">${cwE(cwKindHi[c.kind] || c.kind || '')}</span>
-      ${c.answered ? '' : `<span class="cw-st noanswer">${cwE(c.status || 'नहीं उठा')}</span>`}
+      ${c.ptype === 'owner' ? '<span class="cw-kind" style="background:#fef3c7;color:#92400e">👑 Owner</span>' : ''}${c.answered ? '' : `<span class="cw-st noanswer">${cwE(c.status || 'नहीं उठा')}</span>`}
       <span class="cw-tm">📅 ${cwE(c.dt)} · 🕐 ${cwE(c.tm)}${dur ? ' · ⏱ ' + dur : ''}</span></div>
     ${c.reason ? `<div class="cw-rsn">🎯 कारण: ${cwE(c.reason)}</div>` : ''}
     ${c.summary ? `<div class="cw-sum">🤖 ${cwE(c.summary)}</div>` : ''}
@@ -210,12 +234,14 @@ function cwCallCard(c) {
 /* ---------- 📋 Call History + Name Search Bar ---------- */
 function cwHist(el) {
   el.innerHTML = `<div class="tvsearch" style="margin:0 0 8px"><span>🔍</span><input id="cw-q" placeholder="Customer का नाम या नंबर लिखें…" value="${cwE(CW.q)}"></div>
-    <div class="cw-hint">नाम पर <b>3 बार जल्दी click</b> करें → उस customer की पूरी profile (तारीख़-वार)</div>
+    <div class="cw-hint">नाम पर <b>3 बार जल्दी click</b> करें → उस customer की पूरी profile (तारीख़-वार)
+      <label style="margin-left:10px;font-weight:700;color:#b45309;white-space:nowrap"><input type="checkbox" id="cw-fu" ${CW.fu ? 'checked' : ''}> 🚚 सिर्फ़ Delivery / Follow-up वाली</label></div>
     <div id="cw-list">${CW.err ? `<div class="tvempty">⚠️ ${cwE(CW.err)}</div>` : CW.calls === null ? '<div class="tvempty">Load हो रहा है…</div>'
       : CW.calls.length ? CW.calls.map(cwCallCard).join('') : '<div class="tvempty">— अभी कोई कॉल record नहीं —</div>'}</div>`;
+  el.querySelector('#cw-fu').addEventListener('change', e => { CW.fu = e.target.checked; CW.calls = null; cwPane(); cwLoadTab(); });
   const q = el.querySelector('#cw-q'); let tm;
   q.addEventListener('input', () => { CW.q = q.value; clearTimeout(tm); tm = setTimeout(async () => {
-    try { CW.calls = (await cwApi({ view: 'calls', q: CW.q, limit: 150 })).calls; CW.err = ''; } catch (e) { CW.err = e.message; }
+    try { CW.calls = (await cwApi({ view: 'calls', q: CW.q, fu: CW.fu ? '1' : '', limit: 150 })).calls; CW.err = ''; } catch (e) { CW.err = e.message; }
     const l = document.getElementById('cw-list'); if (l && CW.tab === 'hist') l.innerHTML = CW.err ? `<div class="tvempty">⚠️ ${cwE(CW.err)}</div>` : (CW.calls.length ? CW.calls.map(cwCallCard).join('') : '<div class="tvempty">— कोई कॉल नहीं मिली —</div>');
   }, 350); });
 }
@@ -424,10 +450,36 @@ function cwLead(el) {
 }
 
 /* ---------- ⚙️ Settings ---------- */
+function cwOwnRow(o, i) {
+  return `<tr data-ow="${i}"><td style="width:26px;font-weight:800">${i + 1}</td>
+    <td><input class="ow-ph" type="tel" inputmode="numeric" maxlength="13" value="${cwE(o.phone || '')}" placeholder="10 अंक"></td>
+    <td><input class="ow-nm" value="${cwE(o.name || '')}" placeholder="जैसे: रवि"></td>
+    <td><input class="ow-rl" list="ow-rels" value="${cwE(o.rel || '')}" placeholder="मालिक / भाई / मैनेजर…"></td>
+    <td><input class="ow-gr" value="${cwE(o.greet || '')}" placeholder="जैसे: रवि सर"></td>
+    <td style="width:40px"><button type="button" class="cw-go red sm ow-x">✖</button></td></tr>`;
+}
+function cwOwnRead(el) {
+  return [...el.querySelectorAll('[data-ow]')].map(r => ({ phone: cwP10(r.querySelector('.ow-ph').value), name: r.querySelector('.ow-nm').value.trim(),
+    rel: r.querySelector('.ow-rl').value.trim(), greet: r.querySelector('.ow-gr').value.trim() }));
+}
 function cwSet(el) {
   const c = cwCfg(), dg = c.dograh, hook = c.hookKey ? `${c.n8n}?k=${c.hookKey}` : '';
   const copy = t => `<div class="cw-url"><span style="flex:1">${cwE(t)}</span><button type="button" data-copy="${cwE(t)}">Copy</button></div>`;
-  el.innerHTML = `<div class="cw-card"><h4>🤖 Dograh <small>Voice Agents → Agent खोलें → Settings में Agent UUID; ID = list वाला नंबर</small></h4><div class="cw-form">
+  const own = c.owners.length ? c.owners : [{ phone: '', name: '', rel: 'मालिक', greet: '' }];
+  el.innerHTML = `<div class="cw-card"><h4>👑 Owner Numbers <small>इन नंबर से कॉल आए तो AI रिश्ते के हिसाब से नाम लेकर बात करेगी और <b>किसी का भी</b> बकाया, order, pending, गेहूँ stock — सब बताएगी</small></h4>
+      <datalist id="ow-rels">${CW_RELS.map(r => `<option value="${cwE(r)}">`).join('')}</datalist>
+      <table class="em-tbl"><tr><th>#</th><th>📱 मोबाइल नंबर</th><th>नाम</th><th>रिश्ता</th><th>AI क्या कहकर बुलाए</th><th></th></tr><tbody id="ow-body">${own.map(cwOwnRow).join('')}</tbody></table>
+      <div class="cw-bar"><button class="cw-go blue sm" id="ow-add" type="button">➕ एक और नंबर</button></div>
+      <div class="cw-hint" style="margin-top:8px">बाक़ी सब को — ग्राहक को सिर्फ़ <b>अपने रजिस्टर्ड नंबर</b> से अपना ही हिसाब मिलता है. कोई दूसरे का हिसाब पूछे, या कहे "मैं ही हूँ", तब भी AI नहीं बताती — रजिस्टर्ड नंबर से कॉल करने या मालिक से बात करने को कहती है.</div>
+      <div class="cw-form" style="margin-top:6px">
+        <label>मालिक का नाम <small style="font-weight:500">(AI दूसरों को बताती है)</small><input id="st-onm" value="${cwE(c.owner.name)}" placeholder="रवि जी"></label>
+        <label>मालिक का नंबर <small style="font-weight:500">("मालिक से बात कर लीजिए")</small><input id="st-oph" type="tel" inputmode="numeric" maxlength="13" value="${cwE(c.owner.phone)}" placeholder="9631816666"></label>
+        <label class="w">📲 App वाली लाइन <small style="font-weight:500">(कोई अपना order / बकाया / rate पूछे तो AI यह भी बताती है)</small><textarea id="st-app" rows="2">${cwE(c.appText)}</textarea></label></div>
+      <div class="cw-bar"><button class="cw-go" data-save="1">💾 Settings Save</button></div></div>
+    <div class="cw-card"><h4>🔎 नंबर जाँचें <small>इस नंबर से कॉल आए तो AI को कॉल उठने से पहले क्या-क्या पता होगा</small></h4>
+      <div class="cw-bar" style="margin-top:0"><input id="st-chk" type="tel" inputmode="numeric" maxlength="13" placeholder="10 अंक का नंबर" style="padding:9px 11px;border:1.6px solid #dbe3ee;border-radius:10px;font-size:14px;width:170px"><button class="cw-go blue sm" id="st-chk-go" type="button">जाँचें</button></div>
+      <div id="st-chk-out"></div></div>
+    <div class="cw-card"><h4>🤖 Dograh <small>Voice Agents → Agent खोलें → Settings में Agent UUID; ID = list वाला नंबर</small></h4><div class="cw-form">
       <label class="w">Dograh URL<input id="st-base" value="${cwE(dg.base)}" placeholder="https://140-245-7-25.sslip.io"></label>
       <label>Telephony Configuration ID<input id="st-tel" type="number" value="${cwE(String(dg.tel || ''))}" placeholder="7 (Voicelink-Asterisk)"></label>
       <label>नंबर का format<select id="st-fmt">${[['+91', '+919876543210'], ['91', '919876543210'], ['10', '9876543210'], ['0', '09876543210']].map(f => `<option value="${f[0]}" ${dg.fmt === f[0] ? 'selected' : ''}>${f[1]}</option>`).join('')}</select></label></div>
@@ -439,24 +491,59 @@ function cwSet(el) {
       <label>कितनी देर बाद<select id="st-rg">${[[15, '15 मिनट'], [30, '30 मिनट'], [60, '1 घंटा'], [120, '2 घंटे']].map(g => `<option value="${g[0]}" ${Number(c.retry.gap) === g[0] ? 'selected' : ''}>${g[1]}</option>`).join('')}</select></label></div></div>
     <div class="cw-card"><h4>🔗 n8n Webhook</h4><div class="cw-form"><label class="w">n8n का Production Webhook URL<input id="st-n8n" value="${cwE(c.n8n)}"></label></div>
       ${hook ? `<div class="cw-hint" style="margin-top:10px">यही एक URL Dograh में दो जगह लगता है (Agent file download करने पर अपने आप भरा आता है): <b>Start Call → Pre-Call Data Fetch</b> और <b>Webhook node</b></div>${copy(hook)}` : '<div class="cw-warn">पहले Save दबाएँ — URL की secret key बनेगी</div>'}
-      <div class="cw-bar"><button class="cw-go" id="st-save">💾 Settings Save</button></div></div>
-    <div class="cw-card"><h4>⬇️ Download <small>Setup की files</small></h4>
+      <div class="cw-bar"><button class="cw-go" data-save="1">💾 Settings Save</button></div></div>
+    <div class="cw-card"><h4>⬇️ Download <small>Setup की files (v3) — आपका Webhook URL और Dograh URL पहले से भरा आता है</small></h4>
       <div class="cw-bar">${[['1-outgoing-customer', '① Outgoing Customer'], ['2-incoming-all', '② Incoming (सब)'], ['3-new-customer-lead', '③ नया Customer / दुकानदार'], ['4-wheat-supplier', '④ गेहूँ सप्लायर'], ['5-owner-stock-alert', '⑤ Owner Stock Alert']]
         .map(f => `<button class="cw-go blue sm" data-dl="dograh/${f[0]}.json">Dograh ${f[1]}</button>`).join('')}</div>
-      <div class="cw-bar"><button class="cw-go grey sm" data-dl="n8n-call-wala.json">n8n workflow (.json)</button><button class="cw-go grey sm" data-dl="call-schema.sql">PostgreSQL SQL</button><a class="cw-go grey sm" href="CALL-WALA-SETUP.md" target="_blank" rel="noopener">📖 पूरा Setup Guide</a></div></div>`;
+      <div class="cw-bar"><button class="cw-go grey sm" data-dl="n8n-call-wala.json">n8n workflow (.json)</button><button class="cw-go grey sm" data-dl="call-schema.sql">PostgreSQL SQL</button><button class="cw-go grey sm" data-dl="CALL-WALA-SETUP.md">📖 पूरा Setup Guide</button></div></div>`;
   el.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText(b.dataset.copy).then(() => toast('Copy ✔'), () => toast('Copy नहीं हुआ — दबाकर select करें')); }));
-  el.querySelector('#st-save').addEventListener('click', () => {
+  /* 👑 Owner Numbers: जोड़ो / हटाओ / रिश्ते से "क्या कहकर बुलाए" का सुझाव */
+  const body = el.querySelector('#ow-body');
+  el.querySelector('#ow-add').addEventListener('click', () => { const rows = cwOwnRead(el); rows.push({ phone: '', name: '', rel: '', greet: '' }); body.innerHTML = rows.map(cwOwnRow).join(''); });
+  body.addEventListener('click', e => { if (!e.target.closest('.ow-x')) return; const i = +e.target.closest('[data-ow]').dataset.ow; const rows = cwOwnRead(el); rows.splice(i, 1); body.innerHTML = (rows.length ? rows : [{ phone: '', name: '', rel: '', greet: '' }]).map(cwOwnRow).join(''); });
+  body.addEventListener('input', e => {
+    const r = e.target.closest('[data-ow]'); if (!r) return; const g = r.querySelector('.ow-gr');
+    if (e.target === g) { g.dataset.own = g.value.trim() ? '1' : ''; return; }
+    if (!e.target.matches('.ow-nm,.ow-rl')) return;
+    const nm = r.querySelector('.ow-nm').value, rl = r.querySelector('.ow-rl').value;
+    if (!g.dataset.own && (!g.value.trim() || g.dataset.auto === g.value)) { g.value = cwGreetFor(nm, rl); g.dataset.auto = g.value; }
+  });
+  body.querySelectorAll('.ow-gr').forEach(g => { if (g.value.trim()) g.dataset.own = '1'; });
+  const save = () => {
     const c2 = cwCfg(), v = id => el.querySelector(id).value.trim();
+    const rows = cwOwnRead(el), bad = rows.filter(r => !r.phone && (r.name || r.rel || r.greet)).length;
+    if (bad) { toast('👑 Owner Numbers: ' + bad + ' लाइन में 10 अंक का सही मोबाइल नंबर नहीं'); return; }
+    const seen = new Set();
+    c2.owners = rows.filter(r => r.phone && !seen.has(r.phone) && seen.add(r.phone)).map(r => Object.assign(r, { greet: r.greet || cwGreetFor(r.name, r.rel) }));
+    c2.owner = { name: v('#st-onm') || 'रवि जी', phone: cwP10(v('#st-oph')) || '9631816666' };
+    c2.appText = v('#st-app') || CW_APP_TEXT;
     c2.dograh.base = v('#st-base').replace(/\/+$/, ''); c2.dograh.tel = v('#st-tel'); c2.dograh.fmt = v('#st-fmt');
     CW_AGENTS.slice(0, 4).forEach(a => { c2.dograh.agents[a[0]] = { uuid: el.querySelector(`[data-au="${a[0]}"]`).value.trim(), id: el.querySelector(`[data-ai="${a[0]}"]`).value.trim() }; });
     c2.hours = { from: v('#st-hf') || '09:00', to: v('#st-ht') || '19:00' }; c2.lunch = { from: v('#st-lf'), to: v('#st-lt') };
     c2.retry = { max: Number(v('#st-rm')), gap: Number(v('#st-rg')) }; c2.n8n = v('#st-n8n').replace(/\?.*$/, '');
-    cwSaveCfg(c2); toast('⚙️ Settings save ✔'); cwPane(); cwLoadDash();
+    cwSaveCfg(c2); toast(`⚙️ Settings save ✔${c2.owners.length ? ' · 👑 ' + c2.owners.length + ' Owner नंबर' : ''}`); cwPane(); cwLoadDash();
+  };
+  el.querySelectorAll('[data-save]').forEach(b => b.addEventListener('click', save));
+  /* 🔎 नंबर जाँचें — वही जानकारी जो Dograh को कॉल उठने से पहले मिलती है */
+  el.querySelector('#st-chk-go').addEventListener('click', async () => {
+    const out = el.querySelector('#st-chk-out'), n = cwP10(el.querySelector('#st-chk').value);
+    if (!n) { toast('10 अंक का नंबर भरें'); return; }
+    out.innerHTML = '<div class="cw-hint">देख रहे हैं…</div>';
+    try {
+      await cwFlush(); const x = (await cwApi({ view: 'ctx', phone: n })).ctx || {};
+      const who = { owner: '👑 Owner / परिवार — सब कुछ बताएगी', customer: '🧾 रजिस्टर्ड ग्राहक — सिर्फ़ अपना हिसाब', supplier: '🌾 गेहूँ सप्लायर — गेहूँ रेट + अपना हिसाब', new: '🆕 बिना रजिस्टर्ड नंबर — कोई हिसाब नहीं बताएगी' }[x.ptype] || x.ptype;
+      const row = (k, v) => v ? `<div><small style="color:#64748b;font-weight:700">${k}</small><div style="white-space:pre-wrap">${cwE(v)}</div></div>` : '';
+      out.innerHTML = `<div class="cw-call" style="margin-top:10px"><div class="cw-call-h"><b>${cwE(who)}</b></div>
+        <div class="cw-sum" style="display:grid;gap:7px">${row('AI का पहला वाक्य', 'हेलो, नमस्ते ' + (x.greet_name || 'सर') + '!  (जवाब आने तक और कुछ नहीं)')}${row('नाम / पता', [x.customer_name, x.address, x.area].filter(Boolean).join(' · '))}
+          ${row('हिसाब', x.due_text)}${row('रेट', x.rate_card)}${row('Pending order', x.orders_text)}${row('पिछली रसीद', x.receipts_text)}${row('पिछली कॉल', x.history_text)}${row('Owner को — आज का हाल', x.owner_brief)}${row('Owner को — पार्टी-वार हिसाब', (x.owner_book || '').slice(0, 900) + ((x.owner_book || '').length > 900 ? ' …' : ''))}</div></div>`;
+    } catch (e) { out.innerHTML = `<div class="cw-warn">⚠️ ${cwE(e.message || String(e))}</div>`; }
   });
   el.querySelectorAll('[data-dl]').forEach(b => b.addEventListener('click', async () => {
     const c2 = cwCfg(); if (!c2.hookKey) { toast('पहले Settings Save करें'); return; }
     try {
-      let t = await (await fetch(b.dataset.dl, { cache: 'no-store' })).text();
+      const r = await fetch('/api/setup-file?f=' + encodeURIComponent(b.dataset.dl), { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status === 401 ? 'Login दोबारा करें' : 'HTTP ' + r.status);
+      let t = await r.text();
       t = t.split('https://n8n.satyamgold.com/webhook/sg-call?k=REPLACE_HOOK_KEY').join(`${c2.n8n}?k=${c2.hookKey}`).split('https://REPLACE-DOGRAH-URL').join(c2.dograh.base || 'https://REPLACE-DOGRAH-URL');
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'application/octet-stream' })); a.download = b.dataset.dl.split('/').pop(); document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { toast('Download नहीं हुआ: ' + e.message); }

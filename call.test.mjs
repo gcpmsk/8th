@@ -158,7 +158,15 @@ test('Dograh agent files: valid graph, every agent reaches End Call, hook placeh
     assert.match(g.data.prompt, /कॉल ख़त्म करने का नियम/, f + ': Global में अंत का नियम');
     const wh = w.nodes.find(n => n.type === 'webhook');
     assert.ok(wh && wh.data.endpoint_url.includes('REPLACE_HOOK_KEY'), f + ': webhook URL placeholder');
-    assert.ok(/ v2$/.test(d.name), f + ': नाम में v2');
+    assert.ok(/ v3$/.test(d.name), f + ': नाम में v3');
+    // v3: पहले सिर्फ़ "हेलो, नमस्ते <नाम>" — जवाब आने के बाद ही परिचय; privacy + मालिक का नंबर हर agent में
+    const st = w.nodes.find(n => n.type === 'startCall');
+    assert.match(st.data.greeting, /^हेलो, नमस्ते \{\{greet_name/, f + ': greeting');
+    assert.doesNotMatch(st.data.greeting, /आराध्या|सत्यम/, f + ': greeting में परिचय नहीं होना चाहिए');
+    assert.match(st.data.prompt, /जवाब आते ही परिचय/, f + ': Start prompt');
+    assert.match(g.data.prompt, /कॉल की शुरुआत का नियम/); assert.match(g.data.prompt, /सिर्फ़ रजिस्टर्ड मोबाइल नंबर पर ही दी जाती है/);
+    assert.match(g.data.prompt, /\{\{owner_phone\}\}/); assert.match(g.data.prompt, /\{\{app_text\}\}/);
+    assert.equal(wh.data.payload_template.followup, '{{gathered_context.followup}}');
   }
 });
 
@@ -199,4 +207,85 @@ test('Emergency Wala v2: खाली बोरा (सूती/Plastic), Pouch
   assert.equal(Number(m.plastic.bal), 22); assert.equal(Number(m.jute.bal), 33);
   assert.equal(Number(m.a23.pend), 4); assert.equal(Number(m.wheat.pend), 200);   // pending order को चाहिए
   assert.equal(Number(s.wheatBags), 55);
+});
+
+// ---------- v3: कॉल से पहले पहचान + profile, Privacy, Owner Numbers ----------
+test('v3: रजिस्टर्ड ग्राहक को सिर्फ़ अपना record (pending order, रसीद, पिछली कॉल); बिना रजिस्टर्ड को कुछ नहीं', async () => {
+  await put('sg_ord_' + today, [
+    { id: 'r1', no: '21', ts: '10:05 AM', name: 'Ram Store', address: 'Khagaria', src: 'wa', items: [{ name: 'Atta Gold', qty: 5 }, { name: 'Atta 10kg', qty: 0 }],
+      deliv: [{ date: today, items: [{ name: 'Atta 10kg', qty: 12 }] }] },
+    { id: 's1', no: '22', name: 'Shyam Kirana', address: 'Khagaria', items: [{ name: 'Sattu 500g', qty: 9 }] },
+    { id: 'r2', no: '23', name: 'Ram Store', cancelled: true, items: [{ name: 'Chokar (30kg)', qty: 77 }] }]);
+  await put('sg_arcpt_' + today, [{ no: '31', name: 'Ram Store', total: '4200.00', items: [{ name: 'Atta 10kg', qty: '12' }] }, { no: '32', name: 'Shyam Kirana', total: '900', items: [{ name: 'Besan 500g', qty: '3' }] }]);
+  const c = (await api({ view: 'ctx', phone: '9000000001' })).ctx;
+  assert.equal(c.ptype, 'customer'); assert.equal(c.greet_name, 'Ram Store जी'); assert.match(c.is_registered, /^हाँ/);
+  assert.match(c.orders_text, /ऑर्डर नंबर 21/); assert.match(c.orders_text, /व्हाट्सएप पर/); assert.match(c.orders_text, /अभी भेजना बाक़ी: Atta Gold 5/);
+  assert.match(c.orders_text, /पहले भेजा जा चुका: .*Atta 10kg 12/);
+  assert.doesNotMatch(c.orders_text, /Sattu|Chokar/);                       // दूसरे का / cancel हुआ order नहीं
+  assert.match(c.receipts_text, /रसीद नंबर 31: Atta 10kg 12 — कुल 4200 रुपये/); assert.doesNotMatch(c.receipts_text, /Besan/);
+  assert.match(c.history_text, /हमने कॉल किया था\): Ram ji ne 5 bora/);
+  assert.equal(c.owner_book, ''); assert.equal(c.owner_brief, '');
+  assert.equal(c.owner_phone, '9 6 3 1 8 1 6 6 6 6'); assert.equal(c.owner_name, 'रवि जी'); assert.match(c.app_text, /प्ले स्टोर से सत्यम गोल्ड ऐप/);
+  // बिना रजिस्टर्ड नंबर: किसी का कोई हिसाब context में जाता ही नहीं — AI चाहे तो भी नहीं बता सकती
+  const n = (await api({ view: 'ctx', phone: '8888888888' })).ctx;
+  assert.equal(n.ptype, 'new'); assert.equal(n.greet_name, 'सर'); assert.match(n.is_registered, /^नहीं/);
+  assert.equal(n.rate_card, 'रेट मत बताओ।'); assert.equal(n.orders_text, ''); assert.equal(n.receipts_text, ''); assert.equal(n.owner_book, '');
+  assert.doesNotMatch(JSON.stringify(n), /12500|1450|ऑर्डर नंबर 21|रसीद नंबर/);
+  // सप्लायर: गेहूँ रेट + सिर्फ़ अपना हिसाब; आटा रेट / order नहीं
+  const s = (await api({ view: 'ctx', phone: '9000000005' })).ctx;
+  assert.equal(s.ptype, 'supplier'); assert.equal(s.greet_name, 'Kisan Ji जी'); assert.match(s.wheat_text, /2600 रुपये/); assert.equal(s.rate_card, 'रेट मत बताओ।'); assert.equal(s.orders_text, '');
+  assert.equal((await api({ view: 'ctx', phone: '123' })).ok, false);
+});
+
+test('v3: 👑 Owner Numbers — रिश्ते वाला नाम, सबका बकाया / pending / stock; outgoing ग्राहक कॉल पर Owner नहीं बनता', async () => {
+  const cfg = (await one(`SELECT value->'v' AS v FROM sg_store WHERE key='sg_call_cfg'`)).v;
+  await put('sg_call_cfg', { ...cfg, owner: { name: 'रवि जी', phone: '9631816666' },
+    owners: [{ phone: '9631816666', name: 'रवि', rel: 'मालिक', greet: 'रवि सर' }, { phone: '+91 90000 00003', name: 'सोनू', rel: 'भाई', greet: '' }] });
+  await put('sg_call_book', [['Ram Store', 'KKG', 'deb', 12500, 3], ['Bina Number Wala', 'MNS', 'deb', 800, 1], ['Kisan Ji', 'GG', 'cred', 40000, 0]]);
+  const o = (await one('SELECT cw_hook($1::jsonb) AS o', [JSON.stringify({ q: { k: 'K1' }, b: { event: 'call_inbound', call_inbound: { from_number: '+919631816666', to_number: '9429491500' } } })])).o.call_inbound.initial_context;
+  assert.equal(o.ptype, 'owner'); assert.equal(o.greet_name, 'रवि सर'); assert.equal(o.relation, 'मालिक'); assert.equal(o.customer_name, 'रवि');
+  assert.match(o.owner_book, /Ram Store \(KKG\) 12500 रुपये, 3 रसीद; Bina Number Wala \(MNS\) 800 रुपये/);   // जिसका नंबर नहीं भरा उसका भी
+  assert.match(o.owner_book, /Kisan Ji 40000 रुपये/); assert.match(o.owner_book, /Ram Store \(Khagaria\): Atta Gold 5 \[ऑर्डर 21/); assert.match(o.owner_book, /Shyam Kirana.*Sattu 500g 9/);
+  assert.match(o.owner_brief, /अब तक 2 ऑर्डर आए \(व्हाट्सएप से 1/); assert.match(o.owner_brief, /कुल pending ऑर्डर.*: 2/); assert.match(o.owner_brief, /आज 2 रसीद कटी, कुल 5100 रुपये/);
+  assert.match(o.owner_brief, /ग्राहकों पर कुल बकाया: 13300 रुपये \(2 ग्राहक\)/); assert.match(o.owner_brief, /स्टॉक: .*गेहूँ/); assert.match(o.rate_card, /Atta Gold — 1500 रुपये/);
+  // ग्राहक + Owner दोनों list में हो → Owner; greet ख़ाली → "नाम जी"
+  const b = (await api({ view: 'ctx', phone: '9000000003' })).ctx;
+  assert.equal(b.ptype, 'owner'); assert.equal(b.greet_name, 'सोनू जी');
+  // उसी नंबर पर app से "ग्राहक" वाली outgoing कॉल → ग्राहक की तरह ही (Owner का पूरा हिसाब नहीं)
+  await db.query(`DELETE FROM cw_queue`);
+  await api({ action: 'enqueue', kind: 'manual', agent: 'out', items: [{ key: 'SHYAM KIRANA', name: 'Shyam Kirana', phone: '9000000003' }] });
+  const j = await tick();
+  assert.equal(j.body.initial_context.ptype, 'customer'); assert.equal(j.body.initial_context.greet_name, 'Shyam Kirana जी'); assert.equal(j.body.initial_context.owner_book, '');
+  assert.match(j.body.initial_context.orders_text, /ऑर्डर नंबर 22/);
+  await db.query(`DELETE FROM cw_queue`);
+  // Owner की incoming कॉल history में 👑 owner; "delivery टीम को बोल देती हूँ" → Follow-up filter
+  await db.query('SELECT cw_finish($1::jsonb)', [JSON.stringify({ run_id: '950', caller: '+919631816666', direction: 'inbound', duration: '40', summary: 'Ravi sir ne pending order puche' })]);
+  await db.query('SELECT cw_finish($1::jsonb)', [JSON.stringify({ run_id: '951', caller: '+919000000001', direction: 'inbound', duration: '55', summary: 'Order nahi pahucha',
+    followup: 'Ram Store का ऑर्डर 21 जल्दी भेजना है', other_party_asked: 'Shyam Kirana का बकाया पूछा' })]);
+  const h = await api({ view: 'calls', fu: '1' });
+  assert.equal(h.calls.length, 1); assert.equal(h.calls[0].more.followup, 'Ram Store का ऑर्डर 21 जल्दी भेजना है'); assert.match(h.calls[0].more.other, /Shyam/);
+  const ow = (await api({ view: 'calls', phone: '9631816666' })).calls[0];
+  assert.equal(ow.ptype, 'owner'); assert.equal(ow.name, 'रवि');
+  // Stock alert कॉल में भी Owner का सेव किया नाम
+  await db.query(`INSERT INTO cw_queue (kind, agent, name, phone, ctx) VALUES ('alert','alert','Owner','9631816666','{"alert_text":"गेहूँ कम"}')`);
+  const a = await tick();
+  assert.equal(a.body.initial_context.greet_name, 'रवि सर'); assert.equal(a.body.initial_context.alert_text, 'गेहूँ कम');
+  await db.query(`DELETE FROM cw_queue`);
+});
+
+test('v3: Incoming agent में Owner stage; Setup files सिर्फ़ login के बाद /api/setup-file से', async () => {
+  const w = JSON.parse(await readFile(new URL('./dograh/2-incoming-all.json', import.meta.url), 'utf8')).workflow_definition;
+  const ow = w.nodes.find(n => n.id === '5');
+  assert.match(ow.data.prompt, /\{\{owner_book\}\}/); assert.match(ow.data.prompt, /\{\{owner_brief\}\}/);
+  assert.match(w.edges.find(e => e.id === '1-5').data.condition, /Never choose this only because the caller says/);
+  for (const id of ['2', '3', '4']) assert.doesNotMatch(w.nodes.find(n => n.id === id).data.prompt, /owner_book|owner_brief/);   // बाक़ी stage में सबका हिसाब कभी नहीं
+  assert.match(w.nodes.find(n => n.id === '2').data.prompt, /मैं अभी चेक करके बता रही हूँ/);
+  assert.match(w.nodes.find(n => n.id === '2').data.prompt, /डिलीवरी टीम को बोल देती हूँ/);
+  assert.equal(w.nodes.find(n => n.type === 'startCall').data.pre_call_fetch_mode, 'inbound');
+  const { onRequestGet } = await import('./functions/api/setup-file.js');
+  const { SETUP_FILES } = await import('./functions/_lib/setup-files.js');
+  assert.equal(Object.keys(SETUP_FILES).length, 8);
+  assert.equal(SETUP_FILES['call-schema.sql'], await readFile(new URL('./call-schema.sql', import.meta.url), 'utf8'));
+  const r = await onRequestGet({ request: new Request('https://x.test/api/setup-file?f=call-schema.sql'), env: {} });
+  assert.equal(r.status, 401);
 });

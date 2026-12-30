@@ -1,5 +1,5 @@
 -- =====================================================================
--- SATYAM GOLD — 📞 CALL WALA + 🚨 EMERGENCY WALA  (PostgreSQL)
+-- SATYAM GOLD — 📞 CALL WALA + 🚨 EMERGENCY WALA  (PostgreSQL)  — v3
 -- पूरा text Adminer → SQL command में paste करके Execute करें.
 -- कोई पुरानी table / order / receipt DELETE या DROP नहीं होती.
 -- दोबारा चलाना सुरक्षित है (DB: postgres, Schema: public).
@@ -9,6 +9,10 @@
 -- n8n:  Schedule(30s) → cw_tick() → Dograh API → cw_after()
 --       Webhook /sg-call → cw_hook()  (Dograh pre-call fetch + call result)
 -- App:  /api/call → cw_api()
+--
+-- v3 (Dec 2026): कॉल उठने से पहले नंबर की पहचान + profile (पिछली कॉल, pending order, रसीद),
+--   👑 Owner Numbers (रिश्ते के हिसाब से नाम + पूरा हिसाब), Privacy (दूसरे का हिसाब किसी को नहीं),
+--   Owner का नंबर / App वाली लाइन. कोई नई table नहीं — सिर्फ़ function बदले हैं.
 -- =====================================================================
 BEGIN;
 SET LOCAL search_path TO public;
@@ -164,45 +168,191 @@ CREATE OR REPLACE FUNCTION public.cw_dealers(p_area TEXT) RETURNS TEXT LANGUAGE 
         AND (COALESCE(p_area,'') = '' OR e.value->>'area' ILIKE '%'||p_area||'%' OR e.value->>'address' ILIKE '%'||p_area||'%')
     ) a WHERE rn <= 4 GROUP BY ar ) b $$;
 
--- ---------------------------------------------------------------- AI को call से पहले मिलने वाली जानकारी
+-- ---------------------------------------------------------------- v3: Owner नंबर · पिछला record · Privacy
+-- 👑 Owner / परिवार / भरोसे के नंबर (Call Wala → ⚙️ Settings → Owner Numbers): [{phone, name, rel, greet}]
+CREATE OR REPLACE FUNCTION public.cw_owner(p10 TEXT) RETURNS JSONB LANGUAGE sql STABLE AS $$
+  SELECT x FROM jsonb_array_elements(cw_a(cw_obj('sg_call_cfg')->'owners')) x
+   WHERE p10 IS NOT NULL AND length(p10) = 10 AND cw_p10(x->>'phone') = p10 LIMIT 1 $$;
+-- "9631816666" → "9 6 3 1 8 1 6 6 6 6"  (AI एक-एक अंक बोले)
+CREATE OR REPLACE FUNCTION public.cw_digits(t TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+  SELECT btrim(regexp_replace(regexp_replace(COALESCE(t,''), '[^0-9]', '', 'g'), '(.)', '\1 ', 'g')) $$;
+-- items → "Atta Gold 5, Sattu 500g 2"  (सिर्फ़ qty > 0)
+CREATE OR REPLACE FUNCTION public.cw_items_txt(j JSONB) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+  SELECT COALESCE(string_agg(btrim(i->>'name') || ' ' || cw_n(cw_num(i->>'qty')), ', '), '')
+    FROM jsonb_array_elements(cw_a(j)) i WHERE COALESCE(cw_num(i->>'qty'),0) > 0 AND btrim(COALESCE(i->>'name','')) <> '' $$;
+-- यह order / रसीद इसी party की है? (नाम या फ़ोन से)
+CREATE OR REPLACE FUNCTION public.cw_mine(o JSONB, p_key TEXT, p_name TEXT, p10 TEXT) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE AS $$
+  SELECT COALESCE(cw_key(o->>'name') IN (COALESCE(NULLIF(cw_key(p_key),''),'~'), COALESCE(NULLIF(cw_key(p_name),''),'~')), false)
+      OR COALESCE(p10 IS NOT NULL AND cw_p10(o->>'phone') = p10, false) $$;
+-- इस party के pending order (पिछले 60 दिन) — "order नहीं आया" पर AI इसी से cross-check करती है
+CREATE OR REPLACE FUNCTION public.cw_orders_txt(p_key TEXT, p_name TEXT, p10 TEXT) RETURNS TEXT LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(string_agg(z.t, ' || ' ORDER BY z.d DESC, z.n DESC), '') FROM (
+    SELECT cw_dmy(substr(s.key, 8)) AS d, COALESCE(o->>'no','') AS n,
+      'ऑर्डर नंबर ' || COALESCE(NULLIF(o->>'no',''),'?') || ' — तारीख़ ' || substr(s.key, 8) || COALESCE(' ' || NULLIF(o->>'ts',''), '') || ', '
+      || CASE WHEN o->>'src' = 'call' OR o->>'call' = 'true' THEN 'कॉल पर' WHEN o->>'src' = 'wa' OR o->>'wa' = 'true' THEN 'व्हाट्सएप पर'
+              WHEN o->>'src' = 'coll' THEN 'कलेक्शन वाले के पास' ELSE 'मिल की ऐप में' END
+      || ' लिखा गया। अभी भेजना बाक़ी: ' || cw_items_txt(o->'items')
+      || COALESCE('। इसी ऑर्डर में से पहले भेजा जा चुका: ' || NULLIF((SELECT string_agg(COALESCE(dv->>'date','') || ' को ' || cw_items_txt(dv->'items'), '; ')
+             FROM jsonb_array_elements(cw_a(o->'deliv')) dv WHERE cw_items_txt(dv->'items') <> ''), ''), '') AS t
+    FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) o
+    WHERE s.key ~ '^sg_ord_[0-9]{2}-[0-9]{2}-[0-9]{4}$'
+      AND cw_dmy(substr(s.key, 8)) >= (now() AT TIME ZONE 'Asia/Kolkata')::DATE - 60
+      AND COALESCE(o->>'cancelled','false') <> 'true' AND cw_mine(o, p_key, p_name, p10) AND cw_items_txt(o->'items') <> ''
+    ORDER BY 1 DESC, 2 DESC LIMIT 6) z $$;
+-- इस party की पिछली रसीदें = जो माल सच में भेजा जा चुका (पिछले 45 दिन, आख़िरी 3)
+CREATE OR REPLACE FUNCTION public.cw_rcpt_txt(p_key TEXT, p_name TEXT) RETURNS TEXT LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(string_agg(z.t, ' || ' ORDER BY z.d DESC, z.n DESC), '') FROM (
+    SELECT cw_dmy(substr(s.key, 10)) AS d, COALESCE(cw_num(r->>'no'),0) AS n,
+      'तारीख़ ' || substr(s.key, 10) || COALESCE(' ' || NULLIF(r->>'ts',''), '') || ', रसीद नंबर ' || COALESCE(NULLIF(r->>'no',''),'?') || ': ' || cw_items_txt(r->'items')
+      || COALESCE(' — कुल ' || cw_n(NULLIF(cw_num(r->>'total'),0)) || ' रुपये', '') AS t
+    FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) r
+    WHERE s.key ~ '^sg_arcpt_[0-9]{2}-[0-9]{2}-[0-9]{4}$'
+      AND cw_dmy(substr(s.key, 10)) >= (now() AT TIME ZONE 'Asia/Kolkata')::DATE - 45
+      AND COALESCE(r->>'cancelled','false') <> 'true' AND cw_mine(r, p_key, p_name, NULL) AND cw_items_txt(r->'items') <> ''
+    ORDER BY 1 DESC, 2 DESC LIMIT 3) z $$;
+-- इस party से पिछली 4 कॉल (कब, किसने की, क्या बात हुई)
+CREATE OR REPLACE FUNCTION public.cw_hist_txt(p_key TEXT, p10 TEXT) RETURNS TEXT LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(string_agg(z.t, ' || ' ORDER BY z.id DESC), '') FROM (
+    SELECT t.id, to_char(t.created_at AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM') || ' ('
+      || CASE WHEN t.dir = 'in' THEN 'इन्होंने ख़ुद कॉल किया था' ELSE 'हमने कॉल किया था' END || '): ' || left(t.summary, 240)
+      || COALESCE(' [ऑर्डर नंबर ' || t.order_no || ': ' || COALESCE(t.order_text,'') || ']', '') AS t
+    FROM cw_calls t
+    WHERE t.answered AND t.summary IS NOT NULL
+      AND ((NULLIF(p_key,'') IS NOT NULL AND t.ckey = p_key) OR (p10 IS NOT NULL AND t.phone = p10))
+    ORDER BY t.id DESC LIMIT 4) z $$;
+-- सब party का छोटा हिसाब [नाम, area, deb|cred, बकाया, रसीद] — app हर 30 sec sg_call_book लिखता है (सिर्फ़ Owner नंबर के लिए)
+CREATE OR REPLACE FUNCTION public.cw_book() RETURNS JSONB LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN jsonb_array_length(cw_arr('sg_call_book')) > 0 THEN cw_arr('sg_call_book')
+    ELSE COALESCE((SELECT jsonb_agg(jsonb_build_array(e.value->>'name', e.value->>'area', e.value->>'type',
+                     COALESCE(cw_num(e.value->>'due'),0), COALESCE(cw_num(e.value->>'bills'),0)))
+                   FROM jsonb_each(cw_obj('sg_call_cust')) e), '[]'::jsonb) END $$;
+-- Owner के लिए: आज का पूरा हाल (order, pending, रसीद, stock, कुल बकाया)
+CREATE OR REPLACE FUNCTION public.cw_owner_brief() RETURNS TEXT LANGUAGE plpgsql STABLE AS $$
+DECLARE td TEXT := cw_today(); d0 DATE := (now() AT TIME ZONE 'Asia/Kolkata')::DATE; ox TEXT := '^sg_ord_[0-9]{2}-[0-9]{2}-[0-9]{4}$';
+  n1 INT; nw INT; nc INT; pn INT; pit TEXT; rn INT; rt NUMERIC; st JSONB; stx TEXT; pk NUMERIC; bk JSONB := cw_book();
+  dn INT; dt NUMERIC; cn INT; ct NUMERIC; cfg JSONB := cw_obj('sg_call_cfg'); wr NUMERIC;
+BEGIN
+  SELECT count(*), count(*) FILTER (WHERE o->>'src' = 'wa' OR o->>'wa' = 'true'), count(*) FILTER (WHERE o->>'src' = 'call' OR o->>'call' = 'true')
+    INTO n1, nw, nc FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) o
+   WHERE s.key = 'sg_ord_' || td AND COALESCE(o->>'cancelled','false') <> 'true';
+  SELECT count(*) INTO pn FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) o
+   WHERE s.key ~ ox AND cw_dmy(substr(s.key, 8)) >= d0 - 60 AND COALESCE(o->>'cancelled','false') <> 'true' AND cw_items_txt(o->'items') <> '';
+  SELECT COALESCE(string_agg(z.nm || ' ' || cw_n(z.q), ', ' ORDER BY z.q DESC), '') INTO pit FROM (
+    SELECT btrim(i->>'name') AS nm, sum(cw_num(i->>'qty')) AS q
+      FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) o, jsonb_array_elements(cw_a(o->'items')) i
+     WHERE s.key ~ ox AND cw_dmy(substr(s.key, 8)) >= d0 - 60 AND COALESCE(o->>'cancelled','false') <> 'true'
+       AND COALESCE(cw_num(i->>'qty'),0) > 0 AND btrim(COALESCE(i->>'name','')) <> '' GROUP BY 1) z;
+  SELECT count(*), COALESCE(sum(cw_num(r->>'total')),0) INTO rn, rt FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) r
+   WHERE s.key = 'sg_arcpt_' || td AND COALESCE(r->>'cancelled','false') <> 'true';
+  BEGIN
+    st := em_stock(); pk := cw_num(st->'pend'->>'kg');
+    SELECT string_agg((m->>'n') || ' ' || CASE WHEN m->>'unit' = 'kg' THEN cw_n(cw_num(m->>'bora')) || ' बोरा यानी ' || cw_n(cw_num(m->>'bal')) || ' किलो'
+                        ELSE cw_n(cw_num(m->>'bal')) || ' पीस' END || CASE WHEN m->>'low' = 'true' THEN ' (लिमिट से कम!)' ELSE '' END, '; ')
+      INTO stx FROM jsonb_array_elements(cw_a(st->'mats')) m
+     WHERE COALESCE(cw_num(m->>'in'),0) > 0 OR COALESCE(cw_num(m->>'bal'),0) <> 0;
+  EXCEPTION WHEN OTHERS THEN stx := NULL; END;
+  SELECT count(*) FILTER (WHERE b->>2 = 'deb' AND cw_num(b->>3) > 0), COALESCE(sum(cw_num(b->>3)) FILTER (WHERE b->>2 = 'deb' AND cw_num(b->>3) > 0),0),
+         count(*) FILTER (WHERE b->>2 = 'cred' AND cw_num(b->>3) > 0), COALESCE(sum(cw_num(b->>3)) FILTER (WHERE b->>2 = 'cred' AND cw_num(b->>3) > 0),0)
+    INTO dn, dt, cn, ct FROM jsonb_array_elements(bk) b;
+  wr := COALESCE(NULLIF(cw_num(cfg->'wheat'->>'rate'),0), cw_num(cw_obj('sg_rates')->'master'->>'wheat'), 0);
+  RETURN concat_ws(E'\n',
+    '- आज (' || td || ') अब तक ' || n1 || ' ऑर्डर आए' || CASE WHEN n1 > 0 THEN ' (व्हाट्सएप से ' || nw || ', कॉल से ' || nc || ', बाक़ी ऐप से)' ELSE '' END || '।',
+    '- कुल pending ऑर्डर (जो अभी भेजने बाक़ी हैं): ' || pn || CASE WHEN pit <> '' THEN ' — इनमें माल: ' || pit ELSE '' END || '।',
+    '- आज ' || rn || ' रसीद कटी' || CASE WHEN rt > 0 THEN ', कुल ' || cw_n(round(rt)) || ' रुपये की' ELSE '' END || '।',
+    '- स्टॉक: ' || COALESCE(NULLIF(stx,''), 'स्टॉक की entry अभी शुरू नहीं हुई (Emergency Wala में माल आवत भरें)') || '।'
+      || CASE WHEN COALESCE(pk,0) > 0 THEN ' pending ऑर्डर के लिए लगभग ' || cw_n(pk) || ' किलो गेहूँ चाहिए।' ELSE '' END,
+    '- ग्राहकों पर कुल बकाया: ' || cw_n(round(dt)) || ' रुपये (' || dn || ' ग्राहक)।',
+    '- सप्लायर / पार्टी को मिल की तरफ़ से देना: ' || cw_n(round(ct)) || ' रुपये (' || cn || ' पार्टी)।',
+    '- आज का गेहूँ ख़रीद रेट: ' || CASE WHEN wr > 0 THEN cw_n(wr) || ' रुपये ' || COALESCE(NULLIF(cfg->'wheat'->>'unit',''),'प्रति बोरा') ELSE 'सेट नहीं' END || '।');
+END $$;
+-- Owner के लिए: party-वार बकाया + pending order (किसी का भी पूछें तो AI यहीं से बताए)
+CREATE OR REPLACE FUNCTION public.cw_owner_book() RETURNS TEXT LANGUAGE sql STABLE AS $$
+  SELECT left(concat_ws(E'\n',
+    'ग्राहकों पर बकाया (ज़्यादा से कम): ' || COALESCE((SELECT string_agg(z.t, '; ' ORDER BY z.du DESC) FROM (
+        SELECT cw_num(b->>3) AS du, (b->>0) || COALESCE(' (' || NULLIF(b->>1,'') || ')', '') || ' ' || cw_n(round(cw_num(b->>3))) || ' रुपये'
+               || CASE WHEN COALESCE(cw_num(b->>4),0) > 0 THEN ', ' || cw_n(cw_num(b->>4)) || ' रसीद' ELSE '' END AS t
+          FROM jsonb_array_elements(cw_book()) b WHERE b->>2 = 'deb' AND cw_num(b->>3) > 0 ORDER BY 1 DESC LIMIT 250) z), 'किसी पर बकाया नहीं दिख रहा'),
+    'सप्लायर / पार्टी को मिल की तरफ़ से देना: ' || COALESCE((SELECT string_agg(z.t, '; ' ORDER BY z.du DESC) FROM (
+        SELECT cw_num(b->>3) AS du, (b->>0) || ' ' || cw_n(round(cw_num(b->>3))) || ' रुपये' AS t
+          FROM jsonb_array_elements(cw_book()) b WHERE b->>2 = 'cred' AND cw_num(b->>3) > 0 ORDER BY 1 DESC LIMIT 80) z), 'किसी का बाक़ी नहीं दिख रहा'),
+    'पार्टी-वार pending ऑर्डर: ' || COALESCE((SELECT string_agg(z.t, '; ' ORDER BY z.d DESC) FROM (
+        SELECT cw_dmy(substr(s.key, 8)) AS d, COALESCE(o->>'name','?') || COALESCE(' (' || NULLIF(o->>'address','') || ')', '') || ': ' || cw_items_txt(o->'items')
+               || ' [ऑर्डर ' || COALESCE(o->>'no','?') || ', ' || substr(s.key, 8) || ']' AS t
+          FROM sg_store s, jsonb_array_elements(cw_a(s.value->'v')) o
+         WHERE s.key ~ '^sg_ord_[0-9]{2}-[0-9]{2}-[0-9]{4}$' AND cw_dmy(substr(s.key, 8)) >= (now() AT TIME ZONE 'Asia/Kolkata')::DATE - 60
+           AND COALESCE(o->>'cancelled','false') <> 'true' AND cw_items_txt(o->'items') <> '' ORDER BY 1 DESC LIMIT 80) z), 'कोई pending ऑर्डर नहीं')
+  ), 16000) $$;
+
+-- ---------------------------------------------------------------- AI को call से पहले मिलने वाली जानकारी (कॉल उठने से पहले profile तैयार)
 CREATE OR REPLACE FUNCTION public.cw_ctx(p10 TEXT, dirn TEXT, qid BIGINT) RETURNS JSONB LANGUAGE plpgsql AS $$
-DECLARE q cw_queue%ROWTYPE; c JSONB; cfg JSONB := cw_obj('sg_call_cfg'); R JSONB := cw_obj('sg_rates');
+DECLARE q cw_queue%ROWTYPE; c JSONB; ow JSONB; cfg JSONB := cw_obj('sg_call_cfg'); R JSONB := cw_obj('sg_rates');
   pt TEXT; nm TEXT; ar TEXT; ky TEXT; due NUMERIC; duetxt TEXT; wr NUMERIC; wtxt TEXT; rsn TEXT; knd TEXT;
+  greet TEXT; onm TEXT; oph TEXT; reg BOOLEAN; hst TEXT := ''; otx TEXT := ''; rtx TEXT := ''; obr TEXT := ''; obk TEXT := '';
 BEGIN
   IF qid IS NOT NULL THEN SELECT * INTO q FROM cw_queue WHERE id = qid; END IF;
   c := cw_cust(p10);
+  ow := CASE WHEN q.id IS NULL OR q.agent = 'alert' THEN cw_owner(p10) END;      -- Owner नंबर: incoming कॉल + stock alert
   knd := COALESCE(q.kind, 'inbound');
-  pt := CASE WHEN q.agent = 'alert' THEN 'owner' WHEN q.agent = 'sup' THEN 'supplier' WHEN q.agent = 'new' THEN 'new'
+  pt := CASE WHEN q.agent = 'alert' OR ow IS NOT NULL THEN 'owner' WHEN q.agent = 'sup' THEN 'supplier' WHEN q.agent = 'new' THEN 'new'
              WHEN q.agent = 'out' THEN 'customer' WHEN c IS NULL THEN 'new' WHEN c->>'type' = 'cred' THEN 'supplier' ELSE 'customer' END;
-  nm := COALESCE(NULLIF(q.name,''), c->>'name', '');
+  nm := CASE WHEN ow IS NOT NULL THEN COALESCE(NULLIF(btrim(ow->>'name'),''), NULLIF(q.name,''), c->>'name', '')
+             ELSE COALESCE(NULLIF(q.name,''), c->>'name', '') END;
   ar := COALESCE(NULLIF(q.area,''), c->>'area', '');
   ky := COALESCE(NULLIF(q.ckey,''), c->>'key', cw_key(nm));
-  due := COALESCE(cw_num(c->>'due'), 0);
+  reg := ow IS NOT NULL OR c IS NOT NULL;
+  -- AI पहले सिर्फ़ "हेलो, नमस्ते <greet_name>" बोलती है
+  greet := CASE WHEN ow IS NOT NULL THEN COALESCE(NULLIF(btrim(ow->>'greet'),''), NULLIF(btrim(ow->>'name'),'') || ' जी', 'सर')
+                WHEN pt = 'owner' THEN 'सर'
+                WHEN btrim(nm) <> '' AND (c IS NOT NULL OR q.id IS NOT NULL) THEN btrim(nm) || ' जी' ELSE 'सर' END;
+  onm := COALESCE(NULLIF(btrim(cfg->'owner'->>'name'),''), 'रवि जी');
+  oph := COALESCE(cw_p10(cfg->'owner'->>'phone'), '9631816666');
+  due := CASE WHEN pt = 'owner' THEN 0 ELSE COALESCE(cw_num(c->>'due'), 0) END;
   duetxt := CASE
-    WHEN pt = 'supplier' THEN CASE WHEN due > 0 THEN 'मिल की तरफ़ से इनका ' || cw_n(due) || ' रुपये देना बाक़ी है। पूछें तो कहो — हिसाब मालिक जी देखकर बता देंगे।' ELSE 'इनका कोई हिसाब बाक़ी नहीं दिख रहा।' END
+    WHEN pt = 'owner' THEN 'मालिक / परिवार का नंबर है — इन्हें मिल की पूरी जानकारी दे सकती हो।'
+    WHEN pt = 'supplier' THEN CASE WHEN due > 0 THEN 'मिल की तरफ़ से इनका ' || cw_n(due) || ' रुपये देना बाक़ी दिख रहा है। ये ख़ुद पूछें तो यह रक़म बता सकती हो; पक्का हिसाब और पेमेंट की तारीख़ मालिक ' || onm || ' बताएँगे।' ELSE 'इनका कोई हिसाब बाक़ी नहीं दिख रहा।' END
     WHEN pt = 'customer' AND due > 0 THEN 'इन पर ' || cw_n(due) || ' रुपये पुराना बकाया है (' || COALESCE(c->>'bills','0') || ' रसीद बाक़ी'
          || CASE WHEN COALESCE(cw_num(c->>'oldest'),0) > 0 THEN ', सबसे पुरानी ' || cw_n(cw_num(c->>'oldest')) || ' दिन पुरानी' ELSE '' END
          || ')। नया ऑर्डर लेने से पहले एक बार विनम्रता से पेमेंट की याद ज़रूर दिलाओ।'
+    WHEN pt = 'customer' AND c IS NULL THEN 'यह नंबर रजिस्टर्ड नहीं है — कोई हिसाब मत बताओ।'
     WHEN pt = 'customer' THEN 'कोई बकाया नहीं है — पेमेंट की बात मत छेड़ो।'
-    ELSE 'नया नंबर है — कोई हिसाब नहीं।' END;
+    ELSE 'नया / बिना रजिस्टर्ड नंबर है — कोई हिसाब नहीं, किसी का हिसाब मत बताओ।' END;
   wr := COALESCE(NULLIF(cw_num(cfg->'wheat'->>'rate'),0), cw_num(R->'master'->>'wheat'), 0);
   wtxt := CASE WHEN wr > 0 THEN 'आज गेहूँ का रेट ' || cw_n(wr) || ' रुपये ' || COALESCE(NULLIF(cfg->'wheat'->>'unit',''),'प्रति बोरा') || ' है। ' || COALESCE(cfg->'wheat'->>'note','')
-               ELSE 'आज का गेहूँ रेट अभी सेट नहीं है — कहो कि मालिक जी ख़ुद कॉल करके रेट बता देंगे।' END;
+               ELSE 'आज का गेहूँ रेट अभी सेट नहीं है — कहो कि रेट मालिक ' || onm || ' बताएँगे, उनका नंबर ' || cw_digits(oph) || ' है।' END;
   rsn := COALESCE(NULLIF(q.reason,''), CASE knd
     WHEN 'area'     THEN 'आज का ऑर्डर लेना है।'
     WHEN 'inactive' THEN 'कई दिन से ऑर्डर नहीं आया — हाल-चाल पूछकर ऑर्डर लेना है।'
     WHEN 'supplier' THEN 'मिल में गेहूँ कम है — गेहूँ ख़रीदना है।'
     WHEN 'inbound'  THEN 'सामने वाले ने ख़ुद कॉल किया है — पहले ध्यान से सुनो उन्हें क्या चाहिए।'
     ELSE 'हाल-चाल पूछकर ऑर्डर लेना है।' END);
+  -- पिछला record: सिर्फ़ इसी नंबर वाले का (किसी दूसरे का कुछ भी context में जाता ही नहीं)
+  BEGIN
+    IF pt = 'owner' THEN obr := cw_owner_brief(); obk := cw_owner_book();
+    ELSIF pt IN ('customer','supplier') AND (c IS NOT NULL OR q.id IS NOT NULL) THEN
+      hst := cw_hist_txt(ky, p10);
+      IF pt = 'customer' THEN otx := cw_orders_txt(ky, nm, p10); rtx := cw_rcpt_txt(ky, nm); END IF;
+    ELSE hst := cw_hist_txt(NULL, p10);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN NULL; END;
   RETURN jsonb_build_object(
     'queue_id', COALESCE(qid::TEXT,''), 'phone', COALESCE(p10,''), 'direction', dirn, 'ptype', pt, 'call_kind', knd,
     'customer_name', nm, 'address', COALESCE(NULLIF(q.address,''), c->>'address', ''), 'area', ar,
     'reason', rsn, 'due_amount', due, 'due_text', duetxt,
-    'rate_card', CASE WHEN pt = 'customer' THEN COALESCE(NULLIF(cw_ratecard(ar, ky),''),'रेट लिस्ट अभी सेट नहीं — कहो रेट मालिक जी बताएँगे।') ELSE 'रेट मत बताओ।' END,
+    'rate_card', CASE WHEN pt = 'customer' AND (c IS NOT NULL OR q.id IS NOT NULL) THEN COALESCE(NULLIF(cw_ratecard(ar, ky),''),'रेट लिस्ट अभी सेट नहीं — कहो रेट मालिक जी बताएँगे।')
+                      WHEN pt = 'owner' THEN COALESCE(NULLIF(cw_ratecard('', ''),''),'Master रेट अभी सेट नहीं।') ELSE 'रेट मत बताओ।' END,
     'last_order', COALESCE(NULLIF(c->>'last',''), 'पता नहीं'),
     'wheat_text', wtxt, 'wheat_need', COALESCE(NULLIF(q.ctx->>'wheat_need',''), NULLIF(cfg->'wheat'->>'need',''), 'जितना अच्छा गेहूँ मिल सके'),
     'dealer_list', CASE WHEN pt = 'new' THEN COALESCE(NULLIF(cw_dealers(''),''),'अभी लिस्ट ख़ाली है') ELSE '' END,
-    'alert_text', COALESCE(q.ctx->>'alert_text', ''));
+    'alert_text', COALESCE(q.ctx->>'alert_text', ''))
+  || jsonb_build_object(
+    'greet_name', greet, 'is_registered', CASE WHEN reg THEN 'हाँ — रजिस्टर्ड नंबर' ELSE 'नहीं — रजिस्टर्ड नहीं' END,
+    'relation', COALESCE(NULLIF(ow->>'rel',''), ''),
+    'owner_name', onm, 'owner_phone', cw_digits(oph),
+    'app_text', COALESCE(NULLIF(btrim(cfg->>'appText'),''), 'आप अपना ऑर्डर, बकाया और रेट सब कुछ सत्यम गोल्ड की ऐप पर भी देख सकते हैं — प्ले स्टोर से सत्यम गोल्ड ऐप डाउनलोड कर लीजिए।'),
+    'history_text', COALESCE(NULLIF(hst,''), 'इस नंबर से पहले कोई कॉल रिकॉर्ड में नहीं है।'),
+    'orders_text', CASE WHEN pt <> 'customer' THEN '' ELSE COALESCE(NULLIF(otx,''), 'सिस्टम में इनका कोई pending ऑर्डर नहीं दिख रहा।') END,
+    'receipts_text', CASE WHEN pt <> 'customer' THEN '' ELSE COALESCE(NULLIF(rtx,''), 'पिछले 45 दिन में इनकी कोई रसीद नहीं दिख रही।') END,
+    'owner_brief', obr, 'owner_book', obk);
 END $$;
 
 -- ---------------------------------------------------------------- फोन नहीं उठा → Auto-Retry
@@ -255,7 +405,7 @@ END $$;
 
 -- ---------------------------------------------------------------- कॉल ख़त्म → log + order + rate inquiry + callback + retry
 CREATE OR REPLACE FUNCTION public.cw_finish(d JSONB) RETURNS JSONB LANGUAGE plpgsql AS $$
-DECLARE rid BIGINT; qid BIGINT; q cw_queue%ROWTYPE; cl cw_calls%ROWTYPE; c JSONB; p10 TEXT; dirn TEXT; disp TEXT; dur INT; ans BOOLEAN;
+DECLARE rid BIGINT; qid BIGINT; q cw_queue%ROWTYPE; cl cw_calls%ROWTYPE; c JSONB; ow JSONB; p10 TEXT; dirn TEXT; disp TEXT; dur INT; ans BOOLEAN;
   summ TEXT := cw_clean(d->>'summary'); oi TEXT := cw_clean(d->>'order_items'); rtalk TEXT := cw_clean(d->>'rate_talk');
   ritem TEXT := cw_clean(d->>'rate_item'); rwant NUMERIC := cw_num(cw_clean(d->>'rate_wanted'));
   ctype TEXT := lower(COALESCE(cw_clean(d->>'customer_type'),''));
@@ -269,16 +419,18 @@ BEGIN
   dirn := CASE WHEN q.id IS NOT NULL OR lower(COALESCE(cw_clean(d->>'direction'),'')) LIKE 'out%' THEN 'out' ELSE 'in' END;
   p10 := COALESCE(q.phone, cw_p10(cw_clean(d->>'phone')), cw_p10(cw_clean(CASE WHEN dirn = 'in' THEN d->>'caller' ELSE d->>'called' END)));
   c := cw_cust(p10);
+  ow := CASE WHEN q.id IS NULL OR q.agent = 'alert' THEN cw_owner(p10) END;
   disp := lower(COALESCE(cw_clean(d->>'disposition'), cw_clean(d->>'status'), ''));
   dur := COALESCE(round(cw_num(cw_clean(d->>'duration'))), 0)::INT;
   ans := CASE WHEN disp ~ '(busy|no.?answer|unanswer|not.?answer|fail|cancel|timeout|reject|voicemail|machine|unreachable|congestion|error)' THEN false
               WHEN dur > 0 OR summ IS NOT NULL OR oi IS NOT NULL THEN true
               WHEN disp ~ '(hangup|end_call|complete|qualified|interest|callback|transfer|do_not_call|wrong)' THEN true ELSE false END;
-  nm := COALESCE(NULLIF(q.name,''), c->>'name', cw_clean(d->>'customer_name'), '');
+  nm := CASE WHEN ow IS NOT NULL THEN COALESCE(NULLIF(btrim(ow->>'name'),''), NULLIF(q.name,''), c->>'name', 'Owner')
+             ELSE COALESCE(NULLIF(q.name,''), c->>'name', cw_clean(d->>'customer_name'), '') END;
   ky := COALESCE(NULLIF(q.ckey,''), c->>'key', NULLIF(cw_key(nm),''));
   ar := COALESCE(NULLIF(q.area,''), c->>'area', cw_clean(d->>'area'), '');
   ad := COALESCE(NULLIF(q.address,''), c->>'address', cw_clean(d->>'address'), '');
-  pt := CASE WHEN q.agent = 'alert' THEN 'owner' WHEN c->>'type' = 'cred' OR q.agent = 'sup' THEN 'supplier' WHEN c IS NOT NULL OR q.agent = 'out' THEN 'customer'
+  pt := CASE WHEN q.agent = 'alert' OR ow IS NOT NULL THEN 'owner' WHEN c->>'type' = 'cred' OR q.agent = 'sup' THEN 'supplier' WHEN c IS NOT NULL OR q.agent = 'out' THEN 'customer'
              WHEN ctype ~ '(dukaan|dukan|shop|दुकान|retail|wholesal|hotel|kirana)' THEN 'new-shop'
              WHEN ctype <> '' THEN 'new-customer' ELSE 'new' END;
 
@@ -754,7 +906,8 @@ BEGIN
              jsonb_strip_nulls(jsonb_build_object('shop', cw_clean(t.data->>'shop_name'), 'products', cw_clean(t.data->>'products_taken'),
                'monthly', cw_clean(t.data->>'monthly_qty'), 'brand', cw_clean(t.data->>'current_brand'), 'wa', cw_clean(t.data->>'whatsapp_no'),
                'promise', cw_clean(t.data->>'payment_promise'), 'wheat_qty', cw_clean(t.data->>'wheat_qty'), 'wheat_when', cw_clean(t.data->>'wheat_when'),
-               'wheat_rate', cw_clean(t.data->>'wheat_rate_wanted'))) AS more,
+               'wheat_rate', cw_clean(t.data->>'wheat_rate_wanted'), 'followup', cw_clean(t.data->>'followup'),
+               'other', cw_clean(t.data->>'other_party_asked'))) AS more,
              to_char(t.created_at AT TIME ZONE 'Asia/Kolkata','DD-MM-YYYY') AS dt, to_char(t.created_at AT TIME ZONE 'Asia/Kolkata','HH12:MI AM') AS tm,
              to_char(t.callback_at AT TIME ZONE 'Asia/Kolkata','DD-MM HH12:MI AM') AS cb
       FROM cw_calls t
@@ -762,6 +915,7 @@ BEGIN
         AND ((COALESCE(p->>'key','') = '' AND COALESCE(p->>'phone','') = '') OR t.ckey = NULLIF(p->>'key','')
              OR t.phone = cw_p10(p->>'phone') OR t.phone = cw_p10(p->>'phone2'))
         AND (COALESCE(p->>'lead','') <> '1' OR t.ptype LIKE 'new%')
+        AND (COALESCE(p->>'fu','') <> '1' OR cw_clean(t.data->>'followup') IS NOT NULL)
       ORDER BY t.created_at DESC, t.id DESC LIMIT lim) x));
 
   ELSIF vw = 'rate' THEN
@@ -773,6 +927,11 @@ BEGIN
       FROM cw_rateinq r ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 300) x));
 
   ELSIF vw = 'stock' THEN RETURN em_stock();
+
+  ELSIF vw = 'ctx' THEN                                             -- ⚙️ Settings → 🔎 नंबर जाँचें: इस नंबर से कॉल आए तो AI को क्या पता होगा
+    p10 := cw_p10(p->>'phone');
+    IF p10 IS NULL OR length(p10) <> 10 THEN RETURN jsonb_build_object('ok', false, 'error', '10 अंक का नंबर भरें'); END IF;
+    RETURN jsonb_build_object('ok', true, 'ctx', cw_ctx(p10, 'inbound', NULL));
 
   ELSIF act = 'enqueue' THEN
     knd := COALESCE(NULLIF(p->>'kind',''), 'manual'); agn := COALESCE(NULLIF(p->>'agent',''), 'out');
